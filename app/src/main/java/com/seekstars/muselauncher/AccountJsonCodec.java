@@ -27,6 +27,8 @@ final class AccountJsonCodec {
                 o.put("email", a.email == null ? "" : a.email);
                 o.put("password", a.password == null ? "" : a.password);
                 o.put("totp_secret", a.totpSecret == null ? "" : a.totpSecret);
+                o.put("initialized", a.initialized);
+                o.put("login_error", a.loginError == null ? "" : a.loginError);
                 JSONArray tagArr = new JSONArray();
                 for (String t : a.tags) tagArr.put(t);
                 o.put("tags", tagArr);
@@ -66,6 +68,8 @@ final class AccountJsonCodec {
                 a.email = o.optString("email", "");
                 a.password = o.optString("password", "");
                 a.totpSecret = o.optString("totp_secret", "");
+                a.initialized = o.optBoolean("initialized", false);
+                a.loginError = o.optString("login_error", "");
                 JSONArray tagArr = o.optJSONArray("tags");
                 if (tagArr != null) {
                     for (int j = 0; j < tagArr.length(); j++) {

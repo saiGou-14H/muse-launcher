@@ -3,6 +3,7 @@ package com.seekstars.muselauncher;
 import android.Manifest;
 import android.app.ActivityManager;
 import android.app.Dialog;
+import android.app.ProgressDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -121,6 +122,7 @@ import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -384,6 +386,27 @@ public class MainActivity extends AppCompatActivity {
     /** 每个账号一个独立 WebView（Profile 只能在 WebView 初始化前设置一次）；按设备内存动态设定常驻上限 */
     private LruAccountRegistry<WebView> webViews = new LruAccountRegistry<>(3);
     private final SparseArray<Boolean> webLoaded = new SparseArray<>();
+    private volatile boolean batchLoginRunning = false;
+    private final ArrayDeque<Long> batchLoginQueue = new ArrayDeque<>();
+    private int batchLoginTotal = 0;
+    private int batchLoginDone = 0;
+    private int batchLoginOk = 0;
+    private int batchLoginFail = 0;
+    private volatile Account batchLoginCurrent;
+    private WebView batchLoginWebView;
+    private boolean batchLoginCreatedWebView;
+    private long batchLoginDeadline;
+    private ProgressDialog batchLoginDialog;
+    private static final int PROTO_NONE = 0;
+    private static final int PROTO_LOADING = 1;
+    private static final int PROTO_RESTART = 2;
+    private static final int PROTO_AUTH = 3;
+    private static final int PROTO_BOOTSTRAP = 4;
+    private volatile int protocolStage = PROTO_NONE;
+    private String protocolCsrf = "";
+    private String protocolWaterfall = "";
+    private String protocolPasswordEnvelope = "";
+    private String protocolFrl = "";
     /** 主框架加载出错标记（错误遮罩依据），重试成功后清除 */
     private final SparseArray<Boolean> webErrored = new SparseArray<>();
     /** 加载耗时统计起点 */
@@ -1825,6 +1848,10 @@ public class MainActivity extends AppCompatActivity {
     // ---------- WebView（每账号独立实例） ----------
 
     private WebView getOrCreateWebView(final Account a) {
+        return getOrCreateWebView(a, false);
+    }
+
+    private WebView getOrCreateWebView(final Account a, boolean background) {
         WebView wv = webViews.get(a.id);
         if (wv != null) return wv;
 
@@ -1907,7 +1934,8 @@ public class MainActivity extends AppCompatActivity {
                         view.evaluateJavascript(MuseFuelHelper.buildFuelBridgeScript(), null);
                     }
                 }
-                if (MuseUrlHelper.isAuthPage(url) && store != null && store.isAutoLoginEnabled()) {
+                if (MuseUrlHelper.isAuthPage(url) && store != null
+                        && (store.isAutoLoginEnabled() || isBatchLoginFor(a.id))) {
                     Account acct = store.findById(a.id);
                     if (acct != null) {
                         String script = LoginAutomation.buildFillScript(acct);
@@ -1915,6 +1943,13 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 if (MuseUrlHelper.isAuthPage(url)) scheduleCaptchaAssist(view, a.id, url);
+                if (batchLoginRunning && batchLoginCurrent != null && batchLoginCurrent.id == a.id) {
+                    if (protocolStage == PROTO_LOADING && MuseUrlHelper.isMusePage(url)
+                            && !MuseUrlHelper.isAuthPage(url)) {
+                        protocolStage = PROTO_RESTART;
+                        runProtocolRestart();
+                    }
+                }
                 view.evaluateJavascript(MediaDownloadHelper.buildRevokeObjectUrlGuardScript(), null);
                 if (a.id != store.getCurrentId()) return;
                 if (webErrored.get((int) a.id, false)) {
@@ -2061,6 +2096,7 @@ public class MainActivity extends AppCompatActivity {
         wv.addJavascriptInterface(new MuseTaskBridge(a.id), "MuseTask");
         wv.addJavascriptInterface(new MusePoolBridge(a.id), "MusePool");
         wv.addJavascriptInterface(new MuseFuelNativeBridge(a.id), "MuseFuelNative");
+        wv.addJavascriptInterface(new MuseProtocolNativeBridge(a.id), "MuseProtocolNative");
         final WebView downloadWebView = wv;
         wv.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) ->
                 handleWebDownload(downloadWebView, a.id, url, userAgent, contentDisposition, mimeType));
@@ -2091,6 +2127,7 @@ public class MainActivity extends AppCompatActivity {
         loadStartAt.put((int) a.id, SystemClock.uptimeMillis());
         Log.i("MusePerf", "load start id=" + a.id);
         wv.loadUrl(START_URL);
+        if (background) wv.setVisibility(View.INVISIBLE);
         webContainer.addView(wv);
         webViews.put(a.id, wv);
         return wv;
@@ -2643,6 +2680,9 @@ public class MainActivity extends AppCompatActivity {
             if (activePlugin != null && id == activeFuelAccountId) {
                 continue;
             }
+            if (batchLoginRunning && batchLoginCurrent != null && id == batchLoginCurrent.id) {
+                continue;
+            }
             WebView removed = webViews.remove(id);
             if (removed != null) {
                 webLoaded.remove((int) id);
@@ -2670,6 +2710,7 @@ public class MainActivity extends AppCompatActivity {
             view.removeJavascriptInterface("MuseTask");
             view.removeJavascriptInterface("MusePool");
             view.removeJavascriptInterface("MuseFuelNative");
+            view.removeJavascriptInterface("MuseProtocolNative");
             view.setWebChromeClient(null);
             view.setWebViewClient(new WebViewClient());
             view.setDownloadListener(null);
@@ -2748,6 +2789,11 @@ public class MainActivity extends AppCompatActivity {
         pendingPoolStitches.clear();
         pendingRevealActions.clear();
         pendingPreloadReveals.clear();
+        batchLoginRunning = false;
+        if (batchLoginDialog != null) {
+            try { batchLoginDialog.dismiss(); } catch (Exception ignored) {}
+            batchLoginDialog = null;
+        }
         downloadExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -3113,6 +3159,37 @@ public class MainActivity extends AppCompatActivity {
     // ---------- 2FA 文本批量导入 ----------
 
     private void importTwoFactorAccounts() {
+        if (store == null || isFinishing() || isDestroyed()) return;
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setMinLines(10);
+        input.setMaxLines(14);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setHint(R.string.twofa_import_input_hint);
+        input.setTextSize(13f);
+        input.setHorizontallyScrolling(false);
+        int pad = dp(16);
+        input.setPadding(pad, dp(10), pad, dp(10));
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.twofa_import_input_title)
+                .setView(input)
+                .setNegativeButton(R.string.btn_cancel, null)
+                .setNeutralButton(R.string.twofa_import_from_file, (d, w) -> openTwoFactorFilePicker())
+                .setPositiveButton(R.string.twofa_import_parse, (d, w) -> {
+                    String raw = input.getText().toString();
+                    if (raw.trim().isEmpty()) {
+                        toast(getString(R.string.twofa_import_empty));
+                        return;
+                    }
+                    confirmTwoFactorImport(raw);
+                })
+                .show();
+    }
+
+    private void openTwoFactorFilePicker() {
         if (twoFactorImportLauncher == null) return;
         try {
             twoFactorImportLauncher.launch(new String[]{
@@ -3132,38 +3209,393 @@ public class MainActivity extends AppCompatActivity {
             byte[] chunk = new byte[8192];
             int n;
             while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
-            String raw = buf.toString(StandardCharsets.UTF_8.name());
-            TwoFactorImport.Result result = TwoFactorImport.parse(raw);
-            if (result.accounts.isEmpty()) {
-                toast(getString(R.string.toast_twofa_import_corrupt));
-                return;
-            }
-            int add = 0;
-            int update = 0;
-            for (Account account : result.accounts) {
-                if (store.findByEmail(account.email) != null) update++;
-                else add++;
-            }
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.twofa_import_title)
-                    .setMessage(getString(R.string.twofa_import_msg,
-                            result.accounts.size(), add, update, result.skipped))
-                    .setNegativeButton(R.string.btn_cancel, null)
-                    .setPositiveButton(R.string.gs_2fa_import, (d, w) -> {
-                        AccountsStore.TwoFactorImportSummary summary =
-                                store.importTwoFactorAccounts(result.accounts);
-                        if (summary.total() <= 0) {
-                            toast(getString(R.string.toast_twofa_import_failed));
-                            return;
-                        }
-                        renderAccounts();
-                        toast(getString(R.string.toast_twofa_import_ok,
-                                summary.added, summary.updated));
-                    })
-                    .show();
+            confirmTwoFactorImport(buf.toString(StandardCharsets.UTF_8.name()));
         } catch (Exception e) {
             toast(getString(R.string.toast_twofa_import_failed));
         }
+    }
+
+    private void confirmTwoFactorImport(String raw) {
+        if (store == null) return;
+        TwoFactorImport.Result result = TwoFactorImport.parse(raw);
+        if (result.accounts.isEmpty()) {
+            toast(getString(R.string.toast_twofa_import_corrupt));
+            return;
+        }
+        int add = 0;
+        int update = 0;
+        for (Account account : result.accounts) {
+            if (store.findByEmail(account.email) != null) update++;
+            else add++;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.twofa_import_title)
+                .setMessage(getString(R.string.twofa_import_msg,
+                        result.accounts.size(), add, update, result.skipped))
+                .setNegativeButton(R.string.btn_cancel, null)
+                .setPositiveButton(R.string.gs_2fa_import, (d, w) -> {
+                    AccountsStore.TwoFactorImportSummary summary =
+                            store.importTwoFactorAccounts(result.accounts);
+                    if (summary.total() <= 0) {
+                        toast(getString(R.string.toast_twofa_import_failed));
+                        return;
+                    }
+                    renderAccounts();
+                    toast(getString(R.string.toast_twofa_import_ok,
+                            summary.added, summary.updated));
+                    List<Account> targets = new ArrayList<>();
+                    for (Account src : result.accounts) {
+                        Account saved = store.findByEmail(src.email);
+                        if (saved != null) targets.add(saved);
+                    }
+                    startBatchLogin(targets);
+                })
+                .show();
+    }
+
+    // ---------- 导入后自动登录 / 账号初始化 ----------
+
+    private boolean isBatchLoginFor(long accountId) {
+        return batchLoginRunning && batchLoginCurrent != null
+                && batchLoginCurrent.id == accountId;
+    }
+
+    private boolean isAccountLogged(Account account) {
+        if (account == null || profileStore == null) return false;
+        try {
+            Profile p = profileStore.getProfile(profileName(account.id));
+            if (p == null) return false;
+            String cookies = p.getCookieManager().getCookie("https://muse.ai/");
+            return cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void flushProfileCookies(long accountId) {
+        try {
+            Profile p = profileStore != null ? profileStore.getProfile(profileName(accountId)) : null;
+            if (p != null) p.getCookieManager().flush();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startBatchLogin(List<Account> accounts) {
+        if (accounts == null || accounts.isEmpty() || store == null) return;
+        if (batchLoginRunning) {
+            toast(getString(R.string.toast_batch_login_running));
+            return;
+        }
+        Set<Long> seen = new HashSet<>();
+        batchLoginQueue.clear();
+        int already = 0;
+        for (Account account : accounts) {
+            if (account == null || !seen.add(account.id)) continue;
+            if (isAccountLogged(account)) {
+                markAccountLogged(account);
+                already++;
+            } else {
+                batchLoginQueue.add(account.id);
+            }
+        }
+        if (batchLoginQueue.isEmpty()) {
+            renderAccounts();
+            refreshLogged(true);
+            toast(getString(R.string.toast_batch_login_all_done));
+            return;
+        }
+        batchLoginRunning = true;
+        batchLoginTotal = already + batchLoginQueue.size();
+        batchLoginDone = already;
+        batchLoginOk = already;
+        batchLoginFail = 0;
+        batchLoginCurrent = null;
+        batchLoginWebView = null;
+        batchLoginCreatedWebView = false;
+        batchLoginDialog = new ProgressDialog(this);
+        batchLoginDialog.setTitle(R.string.batch_login_title);
+        batchLoginDialog.setMessage(getString(R.string.batch_login_preparing));
+        batchLoginDialog.setCancelable(false);
+        batchLoginDialog.show();
+        processNextBatchLogin();
+    }
+
+    private void processNextBatchLogin() {
+        if (!batchLoginRunning) return;
+        if (batchLoginQueue.isEmpty()) {
+            finishBatchLogin();
+            return;
+        }
+        long id = batchLoginQueue.removeFirst();
+        Account account = store.findById(id);
+        if (account == null) {
+            batchLoginDone++;
+            batchLoginFail++;
+            mainHandler.postDelayed(this::processNextBatchLogin, 150L);
+            return;
+        }
+        batchLoginCurrent = account;
+        batchLoginWebView = null;
+        batchLoginCreatedWebView = false;
+        protocolStage = PROTO_NONE;
+        protocolCsrf = "";
+        protocolWaterfall = "";
+        protocolPasswordEnvelope = "";
+        protocolFrl = "";
+        if (batchLoginDialog != null) {
+            String label = account.email == null || account.email.isEmpty()
+                    ? account.name : account.email;
+            batchLoginDialog.setMessage(getString(R.string.batch_login_progress,
+                    batchLoginDone + 1, batchLoginTotal, batchLoginOk, batchLoginFail, label));
+        }
+        if (isAccountLogged(account)) {
+            markAccountLogged(account);
+            completeBatchLogin(true);
+            return;
+        }
+        if (account.email != null && !account.email.isEmpty()
+                && account.password != null && !account.password.isEmpty()) {
+            protocolLoginAsync(account);
+            return;
+        }
+        startWebViewBatchLogin(account);
+    }
+
+    private void startWebViewBatchLogin(Account account) {
+        boolean existed = webViews.get(account.id) != null;
+        WebView wv = getOrCreateWebView(account, true);
+        if (wv == null) {
+            failBatchLogin(account, getString(R.string.batch_login_webview_failed));
+            return;
+        }
+        batchLoginWebView = wv;
+        batchLoginCreatedWebView = !existed;
+        if (existed) wv.loadUrl(START_URL);
+        batchLoginDeadline = System.currentTimeMillis() + 120000L;
+        mainHandler.postDelayed(this::checkBatchLogin, 1200L);
+    }
+
+    /** 用隐藏 WebView 的 Chrome 引擎执行原生协议登录；失败时回退 WebView 自动填充。 */
+    private void protocolLoginAsync(Account account) {
+        protocolStage = PROTO_LOADING;
+        protocolCsrf = "";
+        protocolWaterfall = UUID.randomUUID().toString();
+        protocolPasswordEnvelope = "";
+        protocolFrl = "";
+        startWebViewBatchLogin(account);
+        batchLoginDeadline = System.currentTimeMillis() + 180000L;
+    }
+
+    private void runProtocolRestart() {
+        WebView wv = batchLoginWebView;
+        if (wv == null) { failBatchLogin(batchLoginCurrent, "协议登录 WebView 已释放"); return; }
+        String js = "(function(){var w=" + JSONObject.quote(protocolWaterfall) + ";"
+                + "var h={Accept:'*/*','Content-Type':'application/json','X-Hatch-Waterfall-Id':w};"
+                + "fetch('/api/auth/native/restart',{method:'POST',credentials:'include',headers:h,body:JSON.stringify({resume:false})})"
+                + ".then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error('restart HTTP '+r.status+(j.type?':'+j.type:''));return j;});})"
+                + ".then(function(j){var p=j.password_encryption;var csrf=j.csrf_token;"
+                + "if(p&&csrf){return {csrf:csrf,p:p};}"
+                + "return fetch('/api/auth/native/start',{method:'POST',credentials:'include',headers:h,body:'{}'})"
+                + ".then(function(r){return r.json().then(function(j2){if(!r.ok)throw new Error('start HTTP '+r.status+(j2.type?':'+j2.type:''));"
+                + "var p2=j2.password_encryption;if(!p2||!csrf)throw new Error('missing csrf or password_encryption');return {csrf:csrf,p:p2};});});})"
+                + ".then(function(x){MuseProtocolNative.onResult(JSON.stringify({ok:true,stage:'restart',csrf:x.csrf,key_id:x.p.key_id,public_key:x.p.public_key}));})"
+                + ".catch(function(e){MuseProtocolNative.onResult(JSON.stringify({ok:false,stage:'restart',error:String(e&&e.message||e)}));});})();";
+        wv.evaluateJavascript(js, null);
+    }
+
+    private void runProtocolAuth() {
+        WebView wv = batchLoginWebView;
+        if (wv == null) { failBatchLogin(batchLoginCurrent, "协议登录 WebView 已释放"); return; }
+        Account account = batchLoginCurrent;
+        if (account == null) return;
+        String email = account.email == null ? "" : account.email;
+        String js = "(function(){var email=" + JSONObject.quote(email)
+                + ";var pw=" + JSONObject.quote(protocolPasswordEnvelope)
+                + ";var csrf=" + JSONObject.quote(protocolCsrf)
+                + ";var w=" + JSONObject.quote(protocolWaterfall) + ";"
+                + "var h={Accept:'*/*','Content-Type':'application/json','X-Hatch-Waterfall-Id':w,'X-Hatch-CSRF-Token':csrf,'X-Hatch-Caa-Reg-Entry-Point':'login_home'};"
+                + "function post(p,b){return fetch(p,{method:'POST',credentials:'include',headers:h,body:JSON.stringify(b)})"
+                + ".then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(p.split('/').pop()+' HTTP '+r.status+(j.type?':'+j.type:''));return j;});});}"
+                + "var sleep=function(ms){return new Promise(function(r){setTimeout(r,ms);});};"
+                + "(async function(){try{var sent=await post('/api/auth/native/send-otp',{contact_point:email,region:'JP'});"
+                + "if(String(sent.password_login_available).toLowerCase()==='false')throw new Error('password login unavailable');"
+                + "var data=await post('/api/auth/native/confirm-password',{password:pw,return_to:'/'});"
+                + "if(data.registration_state==='two_factor_required'||data.two_factor_data){"
+                + "var ms=data.two_factor_methods||(data.two_factor_data&&data.two_factor_data.two_factor_methods)||[];"
+                + "var m=null;for(var i=0;i<ms.length;i++){if(ms[i]&&ms[i].method_type==='TOTP'&&ms[i].method_id){m=ms[i];break;}}"
+                + "if(!m)throw new Error('no TOTP method');"
+                + "await sleep(1500);"
+                + "var totp=MuseProtocolNative.currentTotp();"
+                + "if(!totp)throw new Error('TOTP unavailable');"
+                + "try{data=await post('/api/auth/native/two-factor',{method_id:m.method_id,code:totp,remember_device:true});}"
+                + "catch(e){if(String(e&&e.message||e).indexOf('invalidCode')<0)throw e;await sleep(2000);"
+                + "var totp2=MuseProtocolNative.currentTotp();if(!totp2)throw new Error('TOTP unavailable');"
+                + "data=await post('/api/auth/native/two-factor',{method_id:m.method_id,code:totp2,remember_device:true});}}"
+                + "if(data.registration_state==='account_selection_required'){"
+                + "var accts=data.accounts||[];var pick='';"
+                + "for(var i=0;i<accts.length;i++){var ps=accts[i].profiles||[];for(var k=0;k<ps.length;k++){if(String(ps[k].display_name||'').toLowerCase()===email.toLowerCase()){pick=accts[i].account_id;break;}}if(pick)break;}"
+                + "if(!pick&&accts.length===1)pick=accts[0].account_id;if(!pick)throw new Error('account selection failed');"
+                + "data=await post('/api/auth/native/select-account',{account_id:String(pick),remember_device:true,security_key_related_origins:true});}"
+                + "var frl=(data.auth_meta_session||{}).frl_access_token||'';if(!frl)throw new Error('no frl_access_token');"
+                + "MuseProtocolNative.onResult(JSON.stringify({ok:true,stage:'auth',frl:frl}));"
+                + "}catch(e){MuseProtocolNative.onResult(JSON.stringify({ok:false,stage:'auth',error:String(e&&e.message||e)}));}})();})();";
+        wv.evaluateJavascript(js, null);
+    }
+
+    private void runProtocolBootstrap() {
+        WebView wv = batchLoginWebView;
+        if (wv == null) { failBatchLogin(batchLoginCurrent, "协议登录 WebView 已释放"); return; }
+        protocolStage = PROTO_BOOTSTRAP;
+        String js = "(function(){try{var f=document.createElement('form');f.method='POST';"
+                + "f.action='https://auth.meta.com/hatch/session/bootstrap/';f.style.display='none';"
+                + "var i=document.createElement('input');i.type='hidden';i.name='frl_access_token';i.value="
+                + JSONObject.quote(protocolFrl)
+                + ";f.appendChild(i);document.body.appendChild(f);f.submit();}"
+                + "catch(e){MuseProtocolNative.onResult(JSON.stringify({ok:false,stage:'bootstrap',error:String(e&&e.message||e)}));}})();";
+        wv.evaluateJavascript(js, null);
+    }
+
+    private void onProtocolJsResult(long accountId, String raw) {
+        if (isFinishing() || isDestroyed()) return;
+        if (!batchLoginRunning || batchLoginCurrent == null
+                || batchLoginCurrent.id != accountId || raw == null) return;
+        JSONObject obj;
+        try {
+            obj = new JSONObject(raw);
+        } catch (Exception e) {
+            fallbackProtocolLogin("返回数据解析失败");
+            return;
+        }
+        String stage = obj.optString("stage", "");
+        if (!obj.optBoolean("ok", false)) {
+            fallbackProtocolLogin("协议 " + stage + " 失败: " + obj.optString("error", ""));
+            return;
+        }
+        if ("restart".equals(stage)) {
+            if (protocolStage != PROTO_RESTART) return;
+            protocolCsrf = obj.optString("csrf", "");
+            int keyId = obj.optInt("key_id", -1);
+            String publicKey = obj.optString("public_key", "");
+            try {
+                protocolPasswordEnvelope = MusePasswordSeal.seal(
+                        batchLoginCurrent.password, keyId, MusePasswordSeal.parsePublicKey(publicKey));
+            } catch (Exception e) {
+                fallbackProtocolLogin("密码信封生成失败");
+                return;
+            }
+            protocolStage = PROTO_AUTH;
+            runProtocolAuth();
+        } else if ("auth".equals(stage)) {
+            if (protocolStage != PROTO_AUTH) return;
+            protocolFrl = obj.optString("frl", "");
+            if (protocolFrl.isEmpty()) {
+                fallbackProtocolLogin("未取得 frl_access_token");
+                return;
+            }
+            runProtocolBootstrap();
+        }
+    }
+
+    private void fallbackProtocolLogin(String reason) {
+        Account account = batchLoginCurrent;
+        if (account == null) return;
+        protocolStage = PROTO_NONE;
+        account.loginError = reason == null ? "" : reason;
+        WebView wv = batchLoginWebView;
+        if (wv != null) {
+            batchLoginDeadline = System.currentTimeMillis() + 120000L;
+            wv.loadUrl(START_URL);
+        } else {
+            startWebViewBatchLogin(account);
+        }
+    }
+
+    private void checkBatchLogin() {
+        if (!batchLoginRunning || batchLoginCurrent == null) return;
+        Account account = batchLoginCurrent;
+        if (isAccountLogged(account)) {
+            markAccountLogged(account);
+            completeBatchLogin(true);
+            return;
+        }
+        if (System.currentTimeMillis() >= batchLoginDeadline) {
+            account.logged = false;
+            account.initialized = false;
+            account.loginError = protocolStage == PROTO_BOOTSTRAP
+                    ? "协议引导超时" : getString(R.string.batch_login_timeout);
+            store.save();
+            protocolStage = PROTO_NONE;
+            completeBatchLogin(false);
+            return;
+        }
+        WebView wv = batchLoginWebView;
+        if (wv != null && protocolStage == PROTO_NONE) {
+            String url = wv.getUrl();
+            if (MuseUrlHelper.isAuthPage(url)) {
+                maybeSolveCaptcha(wv, account.id, url);
+            }
+        }
+        mainHandler.postDelayed(this::checkBatchLogin, 1000L);
+    }
+
+    private void markAccountLogged(Account account) {
+        account.logged = true;
+        account.initialized = true;
+        account.loginError = "";
+        store.save();
+        flushProfileCookies(account.id);
+    }
+
+    private void failBatchLogin(Account account, String reason) {
+        account.logged = false;
+        account.initialized = false;
+        account.loginError = reason == null ? "" : reason;
+        store.save();
+        completeBatchLogin(false);
+    }
+
+    private void completeBatchLogin(boolean ok) {
+        if (ok) batchLoginOk++; else batchLoginFail++;
+        batchLoginDone++;
+        Account account = batchLoginCurrent;
+        WebView wv = batchLoginWebView;
+        boolean created = batchLoginCreatedWebView;
+        batchLoginCurrent = null;
+        batchLoginWebView = null;
+        batchLoginCreatedWebView = false;
+        protocolStage = PROTO_NONE;
+        protocolCsrf = "";
+        protocolWaterfall = "";
+        protocolPasswordEnvelope = "";
+        protocolFrl = "";
+        if (account != null && created && wv != null && wv != currentWebView) {
+            webViews.remove(account.id);
+            webLoaded.remove((int) account.id);
+            destroyWebView(wv);
+        }
+        Account current = store.findById(store.getCurrentId());
+        ProxyHelper.applyForAccount(current != null ? current.id : -1L,
+                current != null ? current.proxy : "");
+        mainHandler.postDelayed(this::processNextBatchLogin, 250L);
+    }
+
+    private void finishBatchLogin() {
+        batchLoginRunning = false;
+        batchLoginCurrent = null;
+        batchLoginWebView = null;
+        batchLoginCreatedWebView = false;
+        protocolStage = PROTO_NONE;
+        protocolCsrf = "";
+        protocolWaterfall = "";
+        protocolPasswordEnvelope = "";
+        protocolFrl = "";
+        if (batchLoginDialog != null) {
+            try { batchLoginDialog.dismiss(); } catch (Exception ignored) {}
+            batchLoginDialog = null;
+        }
+        renderAccounts();
+        refreshLogged(true);
+        toast(getString(R.string.toast_batch_login_done, batchLoginOk, batchLoginFail));
     }
 
     private void refreshDownloadDirUi() {
@@ -3324,6 +3756,32 @@ public class MainActivity extends AppCompatActivity {
             hideDownloadBannerAnimated();
         }
         toast(getString(R.string.toast_download_cancelled));
+    }
+
+    private final class MuseProtocolNativeBridge {
+        private final long accountId;
+
+        MuseProtocolNativeBridge(long accountId) {
+            this.accountId = accountId;
+        }
+
+        @JavascriptInterface
+        public void onResult(String json) {
+            runOnUiThread(() -> onProtocolJsResult(accountId, json));
+        }
+
+        @JavascriptInterface
+        public String currentTotp() {
+            if (!batchLoginRunning || batchLoginCurrent == null
+                    || batchLoginCurrent.id != accountId
+                    || protocolStage != PROTO_AUTH) {
+                return "";
+            }
+            if (store == null) return "";
+            Account account = store.findById(accountId);
+            if (account == null) return "";
+            return TotpHelper.currentCode(account.totpSecret);
+        }
     }
 
     private final class MuseTaskBridge {
@@ -4445,6 +4903,11 @@ public class MainActivity extends AppCompatActivity {
         for (long evictedId : webViews.touchAndEvict(a.id, target)) {
             WebView old = webViews.remove(evictedId);
             if (old != null) {
+                if (batchLoginRunning && batchLoginCurrent != null
+                        && evictedId == batchLoginCurrent.id) {
+                    webViews.put(evictedId, old);
+                    continue;
+                }
                 webLoaded.remove((int) evictedId);
                 destroyWebView(old);
                 Log.i("MuseWebview", "lru evict id=" + evictedId);

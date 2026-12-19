@@ -211,6 +211,22 @@
     <string name="toast_captcha_solved">验证码已识别</string>
     <string name="gs_verification_title">登录 / 验证助手</string>
     <string name="gs_verification_sub">YesCaptcha 用于图片/数字验证码；自拍图只保存在本机。</string>
+    <string name="twofa_import_input_title">2FA 批量导入</string>
+    <string name="twofa_import_input_hint">直接粘贴，每行一个：
+邮箱----密码----2FA Secret</string>
+    <string name="twofa_import_from_file">从文件选择</string>
+    <string name="twofa_import_parse">解析并导入</string>
+    <string name="twofa_import_empty">请先粘贴账号文本</string>
+    <string name="batch_login_title">自动登录账号</string>
+    <string name="batch_login_preparing">准备登录…</string>
+    <string name="batch_login_progress">正在登录 %1$d/%2$d
+成功 %3$d · 失败 %4$d
+%5$s</string>
+    <string name="batch_login_webview_failed">WebView 创建失败</string>
+    <string name="batch_login_timeout">自动登录超时</string>
+    <string name="toast_batch_login_done">自动登录完成：成功 %1$d，失败 %2$d</string>
+    <string name="toast_batch_login_all_done">全部账号已登录</string>
+    <string name="toast_batch_login_running">已有自动登录任务在运行</string>
     <string name="gs_yescaptcha_key_hint">YesCaptcha clientKey</string>
     <string name="gs_yescaptcha_key_set_hint">YesCaptcha clientKey 已配置（留空不修改）</string>
     <string name="gs_yescaptcha_base_hint">YesCaptcha 服务地址（默认 https://api.yescaptcha.com）</string>

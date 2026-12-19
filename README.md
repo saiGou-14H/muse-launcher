@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases"><img src="https://img.shields.io/badge/Release-v1.6.2-blue" alt="Release v1.6.0"></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/Release-v1.6.3-blue" alt="Release v1.6.3"></a>
   <img src="https://img.shields.io/badge/Android-10%2B-green" alt="Android 10+">
   <img src="https://img.shields.io/badge/System%20WebView-115%2B-orange" alt="System WebView 115+">
   <img src="https://img.shields.io/badge/Language-%E4%B8%AD%E6%96%87%20%7C%20English-purple" alt="Bilingual">
@@ -44,7 +44,8 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 | 📡 代理测活与出口 IP | 一键测试代理连通性（10 秒超时，显示耗时、**协议与出口 IP / 国家**），**测活通过才允许保存** |
 | 🔌 Clash 端口探测 | 自动扫描本机 Clash 端口 `7890–7899` 并逐口判定 HTTP / SOCKS5 协议，一键填入 |
 | 💾 账号备份导出 / 导入（v1.6.0） | 全局设置支持 JSON 备份与恢复（默认不含代理账密，显式勾选才包含；导入按 ID 原地更新避免重复建号） |
-| 🔐 2FA 批量导入 | 全局设置支持 `邮箱----密码----2FA Secret` 文本，一行一个批量创建账号；按邮箱去重更新，同邮箱新行覆盖旧行。密码与 TOTP secret 使用 Android Keystore 加密落盘 |
+| 🔐 2FA 批量导入 | 全局设置支持直接粘贴或从文件读取 `邮箱----密码----2FA Secret`，一行一个批量创建账号；按邮箱去重更新，同邮箱新行覆盖旧行。密码与 TOTP secret 使用 Android Keystore 加密落盘 |
+| ⚡ 导入后自动登录 | 导入确认后逐号执行 App 内置协议登录（密码 + TOTP → frl token → session bootstrap），把返回 Cookie 注入对应 WebView Profile；协议失败时回退 WebView 自动填充 |
 | 🧩 登录 / 验证助手 | 全局设置配置 YesCaptcha clientKey 与服务地址；登录页自动填充邮箱、密码和当前 6 位 TOTP 数字验证码；识别 tfbimage 图片/数字验证码并回填 |
 | 🤳 自拍验证 | 全局设置选择一张共用自拍图，验证页请求图片时自动回传；支持一键清除 |
 | 🟢 登录状态识别 | 基于 muse.ai 登录会话 cookie 判断，匿名访问不会误判为已登录 |
@@ -73,7 +74,7 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 
 ### 📦 安装
 
-1. 前往 [**Releases**](../../releases) 页面下载最新 `MuseLauncher-v1.6.2.apk`；
+1. 前往 [**Releases**](../../releases) 页面下载最新 `MuseLauncher-v1.6.3.apk`；
 2. 直接安装（需允许「安装未知来源应用」）；
 3. 系统要求：
    - Android 10（API 29）及以上；

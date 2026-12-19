@@ -211,6 +211,22 @@
     <string name="toast_captcha_solved">Captcha solved</string>
     <string name="gs_verification_title">Login / verification assistant</string>
     <string name="gs_verification_sub">YesCaptcha handles image/numeric captchas. Selfie images stay on this device.</string>
+    <string name="twofa_import_input_title">2FA bulk import</string>
+    <string name="twofa_import_input_hint">Paste directly, one per line:
+email----password----2FA Secret</string>
+    <string name="twofa_import_from_file">Choose file</string>
+    <string name="twofa_import_parse">Parse and import</string>
+    <string name="twofa_import_empty">Paste account text first</string>
+    <string name="batch_login_title">Log in accounts</string>
+    <string name="batch_login_preparing">Preparing login…</string>
+    <string name="batch_login_progress">Logging in %1$d/%2$d
+Success %3$d · Failed %4$d
+%5$s</string>
+    <string name="batch_login_webview_failed">Failed to create WebView</string>
+    <string name="batch_login_timeout">Automatic login timed out</string>
+    <string name="toast_batch_login_done">Login finished: %1$d succeeded, %2$d failed</string>
+    <string name="toast_batch_login_all_done">All accounts are already logged in</string>
+    <string name="toast_batch_login_running">A login task is already running</string>
     <string name="gs_yescaptcha_key_hint">YesCaptcha clientKey</string>
     <string name="gs_yescaptcha_key_set_hint">YesCaptcha clientKey set (leave blank to keep unchanged)</string>
     <string name="gs_yescaptcha_base_hint">YesCaptcha API base (default https://api.yescaptcha.com)</string>

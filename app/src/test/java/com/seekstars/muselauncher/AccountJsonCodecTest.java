@@ -20,6 +20,8 @@ public class AccountJsonCodecTest {
         a.proxy = "http://u:p@1.2.3.4:3129";
         a.tags.add("电商");
         a.tags.add("主力");
+        a.initialized = true;
+        a.loginError = "previous failure";
         l.add(a);
         Account b = new Account(5, "Muse 😊");
         b.avatar = "😊";
@@ -40,6 +42,8 @@ public class AccountJsonCodecTest {
         assertEquals(2, a.tags.size());
         assertEquals("电商", a.tags.get(0));
         assertEquals("主力", a.tags.get(1));
+        assertTrue(a.initialized);
+        assertEquals("previous failure", a.loginError);
         assertEquals("😊", back.get(1).avatar);
     }
 

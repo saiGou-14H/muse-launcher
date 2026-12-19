@@ -25,6 +25,11 @@ public class Account {
     /** Muse TOTP Base32 secret；落盘前由 AccountsStore 加密，内存中为明文。 */
     public String totpSecret = "";
 
+    /** 是否已经完成过一次自动登录（本地初始化标记，随账号元数据保存）。 */
+    public boolean initialized;
+    /** 最近一次自动登录失败原因；成功时清空。 */
+    public String loginError = "";
+
     /** 登录态：运行时从 CookieManager 探测，不持久化 */
     public boolean logged;
 

@@ -194,6 +194,8 @@ public class AccountsStore {
             c.email = a.email == null ? "" : a.email;
             c.password = toPersistedSecret(a.password);
             c.totpSecret = toPersistedSecret(a.totpSecret);
+            c.initialized = a.initialized;
+            c.loginError = a.loginError == null ? "" : a.loginError;
             c.tags = a.tags != null ? new ArrayList<>(a.tags) : new ArrayList<>();
             copies.add(c);
         }
@@ -365,6 +367,8 @@ public class AccountsStore {
                 if (src.email != null && !src.email.isEmpty()) existing.email = src.email;
                 if (src.password != null && !src.password.isEmpty()) existing.password = src.password;
                 if (src.totpSecret != null && !src.totpSecret.isEmpty()) existing.totpSecret = src.totpSecret;
+                existing.initialized = src.initialized;
+                existing.loginError = src.loginError == null ? "" : src.loginError;
                 existing.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
                 count++;
                 continue;
@@ -383,6 +387,8 @@ public class AccountsStore {
             a.email = src.email == null ? "" : src.email;
             a.password = src.password == null ? "" : src.password;
             a.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
+            a.initialized = src.initialized;
+            a.loginError = src.loginError == null ? "" : src.loginError;
             a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
             accounts.add(a);
             count++;
@@ -427,6 +433,8 @@ public class AccountsStore {
                 existing.email = email;
                 existing.password = src.password == null ? "" : src.password;
                 existing.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
+                existing.initialized = false;
+                existing.loginError = "";
                 updated++;
                 continue;
             }
@@ -437,6 +445,8 @@ public class AccountsStore {
             a.email = email;
             a.password = src.password == null ? "" : src.password;
             a.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
+            a.initialized = false;
+            a.loginError = "";
             a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
             accounts.add(a);
             added++;
