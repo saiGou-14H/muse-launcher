@@ -1,5 +1,8 @@
 package com.seekstars.muselauncher;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -56,6 +59,11 @@ public class AccountConfigActivity extends AppCompatActivity {
     private EditText nameInput;
     private EditText proxyInput;
     private EditText tagsInput;
+    private View credCard;
+    private EditText emailInput;
+    private EditText passwordInput;
+    private EditText totpInput;
+    private TextView copyTotpBtn;
     private TextView detectBtn;
     private TextView testBtn;
     private TextView testStatus;
@@ -119,6 +127,11 @@ public class AccountConfigActivity extends AppCompatActivity {
         nameInput = findViewById(R.id.cfgName);
         proxyInput = findViewById(R.id.cfgProxy);
         tagsInput = findViewById(R.id.cfgTags);
+        credCard = findViewById(R.id.cfgCredCard);
+        emailInput = findViewById(R.id.cfgEmail);
+        passwordInput = findViewById(R.id.cfgPassword);
+        totpInput = findViewById(R.id.cfgTotp);
+        copyTotpBtn = findViewById(R.id.cfgCopyTotp);
         detectBtn = findViewById(R.id.cfgProxyDetect);
         testBtn = findViewById(R.id.cfgProxyTest);
         testStatus = findViewById(R.id.cfgProxyStatus);
@@ -127,6 +140,7 @@ public class AccountConfigActivity extends AppCompatActivity {
         findViewById(R.id.cfgSave).setOnClickListener(v -> save());
         testBtn.setOnClickListener(v -> testProxy());
         detectBtn.setOnClickListener(v -> detectProxy());
+        if (copyTotpBtn != null) copyTotpBtn.setOnClickListener(v -> copyCurrentTotp());
 
         // 头像图片：系统文件选择器（位图 + SVG），解码裁方后仅存草稿，保存时才写盘
         pickImage = registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -160,7 +174,11 @@ public class AccountConfigActivity extends AppCompatActivity {
             nameInput.setText(account.name);
             proxyInput.setText(account.proxy);
             tagsInput.setText(TextUtils.join(", ", account.tags));
+            emailInput.setText(account.email == null ? "" : account.email);
+            passwordInput.setText(account.password == null ? "" : account.password);
+            totpInput.setText(account.totpSecret == null ? "" : account.totpSecret);
         }
+        if (isPoolMode && credCard != null) credCard.setVisibility(View.GONE);
         if (savedInstanceState != null) {
             pendingPng = savedInstanceState.getByteArray("avatar_png");
             pendingPreview = pendingPng != null
@@ -356,11 +374,17 @@ public class AccountConfigActivity extends AppCompatActivity {
         if (!TextUtils.equals(avatar, account.avatar)) return true;
         String name = nameInput.getText().toString().trim();
         if (!name.isEmpty()) {
-            String clipped = name.length() > 16 ? name.substring(0, 16) : name;
+            String clipped = name.length() > 64 ? name.substring(0, 64) : name;
             if (!TextUtils.equals(clipped, account.name)) return true;
         }
         String proxy = proxyInput.getText().toString().trim();
         if (!TextUtils.equals(proxy, account.proxy != null ? account.proxy : "")) return true;
+        if (!TextUtils.equals(emailInput.getText().toString().trim(),
+                account.email != null ? account.email : "")) return true;
+        if (!TextUtils.equals(passwordInput.getText().toString(),
+                account.password != null ? account.password : "")) return true;
+        String totalSecret = TotpHelper.normalizeSecret(totpInput.getText().toString());
+        if (!TextUtils.equals(totalSecret, account.totpSecret != null ? account.totpSecret : "")) return true;
         String tags = TextUtils.join(", ", account.tags);
         return !TextUtils.equals(tagsInput.getText().toString().trim(), tags);
     }
@@ -409,6 +433,13 @@ public class AccountConfigActivity extends AppCompatActivity {
         String proxy = proxyInput.getText().toString().trim();
         String avatar = AvatarTile.normalize(avatarInput.getText().toString());
         String name = nameInput.getText().toString().trim();
+        String email = emailInput.getText().toString().trim();
+        String password = passwordInput.getText().toString();
+        String totp = TotpHelper.normalizeSecret(totpInput.getText().toString());
+        if (!isPoolMode && !totp.isEmpty() && !TotpHelper.isValidSecret(totp)) {
+            Toast.makeText(this, R.string.toast_totp_invalid, Toast.LENGTH_SHORT).show();
+            return false;
+        }
 
         if (isPoolMode) {
             byte[] previousImage = null;
@@ -477,8 +508,11 @@ public class AccountConfigActivity extends AppCompatActivity {
             account.hasImage = false;
         }
         account.avatar = avatar;
-        if (!name.isEmpty()) account.name = name.length() > 16 ? name.substring(0, 16) : name;
+        if (!name.isEmpty()) account.name = name.length() > 64 ? name.substring(0, 64) : name;
         account.proxy = proxy;
+        account.email = email;
+        account.password = password;
+        account.totpSecret = totp;
         account.tags = tags;
         if (!store.save()) {
             if (pendingPng != null) {
@@ -497,6 +531,29 @@ public class AccountConfigActivity extends AppCompatActivity {
         ShortcutsHelper.refresh(this, account, AvatarStore.shortcutIcon(this, account));
         updateTile();
         return true;
+    }
+
+    /** 复制当前 30 秒窗口的 TOTP 验证码，不把 secret 写入剪贴板。 */
+    private void copyCurrentTotp() {
+        String secret = TotpHelper.normalizeSecret(totpInput.getText().toString());
+        if (secret.isEmpty()) {
+            Toast.makeText(this, R.string.toast_totp_empty, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!TotpHelper.isValidSecret(secret)) {
+            Toast.makeText(this, R.string.toast_totp_invalid, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String code = TotpHelper.currentCode(secret);
+        if (code.isEmpty()) {
+            Toast.makeText(this, R.string.toast_totp_invalid, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("Muse 2FA", code));
+            Toast.makeText(this, R.string.toast_totp_copied, Toast.LENGTH_SHORT).show();
+        }
     }
 
     // ---------- 代理测活 ----------

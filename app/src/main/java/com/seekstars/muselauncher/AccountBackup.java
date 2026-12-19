@@ -8,7 +8,8 @@ import java.util.Set;
 /**
  * 账号备份导出 / 导入（纯 Java，可单元测试）。
  *
- * 导出内容只有账号列表：名称、代理、顺序、标签、文字头像。
+ * 导出内容只有账号列表：名称、代理、顺序、标签、文字头像，以及 2FA 导入保存的
+ * 邮箱 / 密码 / TOTP secret（密码与 secret 仅在显式包含凭据时导出）。
  * 不导出登录态、Cookie、WebView Profile 数据（那些留在本机），
  * 也不导出图片头像文件和桌面快捷方式令牌（令牌是本机防冒开用的，
  * 导入后需重新创建快捷方式）。
@@ -40,6 +41,9 @@ public final class AccountBackup {
             a.hasImage = false; // 图片文件不导出，导入后用文字头像
             a.shortcutToken = null;
             a.proxy = includeCredentials ? src.proxy : stripProxyCredentials(src.proxy);
+            a.email = src.email != null ? src.email : "";
+            a.password = includeCredentials && src.password != null ? src.password : "";
+            a.totpSecret = includeCredentials && src.totpSecret != null ? src.totpSecret : "";
             a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
             copies.add(a);
         }

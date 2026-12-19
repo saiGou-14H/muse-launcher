@@ -41,6 +41,27 @@ public final class MuseUrlHelper {
                 || isHostOrSubdomain(host, "ecto1usercontent.com");
     }
 
+    /** 是否属于登录 / 账号验证页面（用于自动填充与验证码助手）。 */
+    public static boolean isAuthPage(String url) {
+        String host = extractHttpHost(url);
+        if (host == null) return false;
+        if (isHostOrSubdomain(host, "auth.meta.com")
+                || isHostOrSubdomain(host, "accountscenter.meta.com")) {
+            return true;
+        }
+        if (!isHostOrSubdomain(host, "muse.ai")) return false;
+        try {
+            String path = URI.create(url.trim()).getPath();
+            if (path == null) return false;
+            String lower = path.toLowerCase(Locale.ROOT);
+            return lower.startsWith("/login") || lower.startsWith("/signup")
+                    || lower.startsWith("/signin") || lower.startsWith("/auth")
+                    || lower.startsWith("/checkpoint");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** WebView 内部应直接处理的 scheme，不能被 shouldOverrideUrlLoading 拦截 */
     public static boolean isWebViewInternalScheme(String scheme) {
         if (scheme == null || scheme.isEmpty()) return false;

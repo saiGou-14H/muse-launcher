@@ -18,6 +18,13 @@ public class Account {
     public String proxy = "";
     /** 标签（侧栏可按标签搜索） */
     public List<String> tags = new ArrayList<>();
+    /** 2FA 导入的邮箱；为空表示旧版本手动创建的账号。 */
+    public String email = "";
+    /** Muse 登录密码；落盘前由 AccountsStore 加密，内存中为明文。 */
+    public String password = "";
+    /** Muse TOTP Base32 secret；落盘前由 AccountsStore 加密，内存中为明文。 */
+    public String totpSecret = "";
+
     /** 登录态：运行时从 CookieManager 探测，不持久化 */
     public boolean logged;
 

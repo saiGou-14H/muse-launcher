@@ -12,4 +12,7 @@
     <files-path
         name="merged_pools"
         path="merged_pools/" />
+    <files-path
+        name="ufac_selfie"
+        path="ufac_selfie/" />
 </paths>

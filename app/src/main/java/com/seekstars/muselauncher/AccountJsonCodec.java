@@ -24,6 +24,9 @@ final class AccountJsonCodec {
                 o.put("hasImage", a.hasImage);
                 if (a.shortcutToken != null) o.put("shortcut_token", a.shortcutToken);
                 o.put("proxy", a.proxy);
+                o.put("email", a.email == null ? "" : a.email);
+                o.put("password", a.password == null ? "" : a.password);
+                o.put("totp_secret", a.totpSecret == null ? "" : a.totpSecret);
                 JSONArray tagArr = new JSONArray();
                 for (String t : a.tags) tagArr.put(t);
                 o.put("tags", tagArr);
@@ -60,6 +63,9 @@ final class AccountJsonCodec {
                 a.shortcutToken = token instanceof String && !((String) token).isEmpty()
                         ? (String) token : null;
                 a.proxy = o.optString("proxy", "");
+                a.email = o.optString("email", "");
+                a.password = o.optString("password", "");
+                a.totpSecret = o.optString("totp_secret", "");
                 JSONArray tagArr = o.optJSONArray("tags");
                 if (tagArr != null) {
                     for (int j = 0; j < tagArr.length(); j++) {

@@ -32,6 +32,11 @@ public class AccountsStore {
     private static final String KEY_PLUGIN_FUEL_ACCOUNT_ID = "plugin_fuel_account_id";
     private static final String KEY_PLUGIN_FUEL_DEMO = "plugin_fuel_demo";
     private static final String KEY_PLUGIN_CATALOG_URL = "plugin_catalog_url";
+    private static final String KEY_YESCAPTCHA_KEY = "yescaptcha_key";
+    private static final String KEY_YESCAPTCHA_BASE = "yescaptcha_base";
+    private static final String KEY_YESCAPTCHA_ENABLED = "yescaptcha_enabled";
+    private static final String KEY_AUTO_LOGIN_ENABLED = "auto_login_enabled";
+    private static final String KEY_AUTO_SELFIE_ENABLED = "auto_selfie_enabled";
 
     private final KeyValueStore prefs;
     private final ProxyCrypto proxyCrypto;
@@ -40,6 +45,7 @@ public class AccountsStore {
     private long currentId = -1;
     private String loadNotice;
     private boolean proxyDecryptFailed = false;
+    private boolean secretDecryptFailed = false;
 
     public AccountsStore(Context ctx) {
         this(new SharedPreferencesStore(ctx, PREFS), new ProxyCrypto());
@@ -64,6 +70,7 @@ public class AccountsStore {
     private void load() {
         loadNotice = null;
         proxyDecryptFailed = false;
+        secretDecryptFailed = false;
         accounts.clear();
         boolean needsMigration = false;
         List<Account> parsed = AccountJsonCodec.fromJsonOrNull(prefs.getString("list", "[]"));
@@ -78,6 +85,7 @@ public class AccountsStore {
             List<Account> recovered = AccountJsonCodec.fromJsonOrNull(prefs.getString("list_prev", null));
             if (recovered != null && !recovered.isEmpty()) {
                 needsMigration = decryptProxies(recovered);
+                needsMigration |= decryptSecrets(recovered);
                 accounts.addAll(recovered);
                 loadNotice = "recovered";
                 // 只写回 list 主键。此时 nextId/currentId 还没从磁盘读入，
@@ -87,6 +95,7 @@ public class AccountsStore {
             }
         } else {
             needsMigration = decryptProxies(parsed);
+            needsMigration |= decryptSecrets(parsed);
             accounts.addAll(parsed);
         }
         nextId = prefs.getLong("nextId", 1);
@@ -97,6 +106,7 @@ public class AccountsStore {
             currentId = accounts.get(0).id;
         }
         if (proxyDecryptFailed) loadNotice = "proxy-decrypt";
+        else if (secretDecryptFailed) loadNotice = "secret-decrypt";
         if (needsMigration) saveMigrated();
     }
 
@@ -132,6 +142,47 @@ public class AccountsStore {
         return needsMigration;
     }
 
+    /** 账号密码 / TOTP secret 落盘加密；空值保持空。 */
+    private String toPersistedSecret(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (ProxyCrypto.isEncrypted(value)) return value;
+        String enc = proxyCrypto.encrypt(value);
+        return enc != null ? enc : value;
+    }
+
+    /** 解密账号密码与 TOTP secret；旧明文数据会被标记为待迁移加密。 */
+    private boolean decryptSecrets(List<Account> list) {
+        boolean needsMigration = false;
+        for (Account a : list) {
+            String password = a.password;
+            if (ProxyCrypto.isEncrypted(password)) {
+                String plain = proxyCrypto.decrypt(password);
+                if (plain == null) {
+                    secretDecryptFailed = true;
+                    a.password = "";
+                } else {
+                    a.password = plain;
+                }
+            } else if (password != null && !password.isEmpty()) {
+                needsMigration = true;
+            }
+            String secret = a.totpSecret;
+            if (ProxyCrypto.isEncrypted(secret)) {
+                String plain = proxyCrypto.decrypt(secret);
+                if (plain == null) {
+                    secretDecryptFailed = true;
+                    a.totpSecret = "";
+                } else {
+                    a.totpSecret = plain;
+                }
+            } else if (secret != null && !secret.isEmpty()) {
+                needsMigration = true;
+            }
+            if (a.email == null) a.email = "";
+        }
+        return needsMigration;
+    }
+
     private String toPersistedJson(List<Account> list) {
         List<Account> copies = new ArrayList<>();
         for (Account a : list) {
@@ -140,6 +191,9 @@ public class AccountsStore {
             c.hasImage = a.hasImage;
             c.shortcutToken = a.shortcutToken;
             c.proxy = toPersistedProxy(a.proxy);
+            c.email = a.email == null ? "" : a.email;
+            c.password = toPersistedSecret(a.password);
+            c.totpSecret = toPersistedSecret(a.totpSecret);
             c.tags = a.tags != null ? new ArrayList<>(a.tags) : new ArrayList<>();
             copies.add(c);
         }
@@ -191,6 +245,23 @@ public class AccountsStore {
     public synchronized Account findById(long id) {
         for (Account a : accounts) {
             if (a.id == id) return a;
+        }
+        return null;
+    }
+
+    /** 按邮箱查找（含旧版把邮箱直接当名称的账号）；找不到返回 null。 */
+    public synchronized Account findByEmail(String email) {
+        String key = email == null ? "" : email.trim().toLowerCase(java.util.Locale.ROOT);
+        if (key.isEmpty()) return null;
+        for (Account a : accounts) {
+            if (a.email != null && !a.email.isEmpty()
+                    && a.email.trim().equalsIgnoreCase(key)) {
+                return a;
+            }
+            if ((a.email == null || a.email.isEmpty()) && a.name != null
+                    && a.name.trim().equalsIgnoreCase(key)) {
+                return a;
+            }
         }
         return null;
     }
@@ -291,6 +362,9 @@ public class AccountsStore {
                 existing.hasImage = false;
                 existing.shortcutToken = null;
                 existing.proxy = src.proxy == null ? "" : src.proxy;
+                if (src.email != null && !src.email.isEmpty()) existing.email = src.email;
+                if (src.password != null && !src.password.isEmpty()) existing.password = src.password;
+                if (src.totpSecret != null && !src.totpSecret.isEmpty()) existing.totpSecret = src.totpSecret;
                 existing.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
                 count++;
                 continue;
@@ -306,6 +380,9 @@ public class AccountsStore {
             a.hasImage = false;
             a.shortcutToken = null;
             a.proxy = src.proxy == null ? "" : src.proxy;
+            a.email = src.email == null ? "" : src.email;
+            a.password = src.password == null ? "" : src.password;
+            a.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
             a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
             accounts.add(a);
             count++;
@@ -316,6 +393,60 @@ public class AccountsStore {
         }
         save();
         return count;
+    }
+
+    /** 2FA 批量导入结果：新增与更新（按邮箱匹配）。 */
+    public static final class TwoFactorImportSummary {
+        public final int added;
+        public final int updated;
+
+        TwoFactorImportSummary(int added, int updated) {
+            this.added = added;
+            this.updated = updated;
+        }
+
+        public int total() {
+            return added + updated;
+        }
+    }
+
+    /**
+     * 批量导入 2FA 账号：按邮箱更新已有账号凭据，否则新建独立账号。
+     * 更新已有账号时保留其名称、代理、标签、头像和登录状态。
+     */
+    public synchronized TwoFactorImportSummary importTwoFactorAccounts(List<Account> imported) {
+        if (imported == null || imported.isEmpty()) return new TwoFactorImportSummary(0, 0);
+        int added = 0;
+        int updated = 0;
+        for (Account src : imported) {
+            if (src == null) continue;
+            String email = src.email == null ? "" : src.email.trim().toLowerCase(java.util.Locale.ROOT);
+            if (email.isEmpty()) continue;
+            Account existing = findByEmail(email);
+            if (existing != null) {
+                existing.email = email;
+                existing.password = src.password == null ? "" : src.password;
+                existing.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
+                updated++;
+                continue;
+            }
+            long id = nextId++;
+            String name = src.name == null || src.name.isEmpty() ? email : src.name;
+            Account a = new Account(id, name);
+            a.avatar = src.avatar == null || src.avatar.isEmpty() ? "m" : src.avatar;
+            a.email = email;
+            a.password = src.password == null ? "" : src.password;
+            a.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
+            a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
+            accounts.add(a);
+            added++;
+        }
+        if (added + updated == 0) return new TwoFactorImportSummary(0, 0);
+        if (currentId == -1 || findById(currentId) == null) {
+            currentId = accounts.get(0).id;
+        }
+        save();
+        return new TwoFactorImportSummary(added, updated);
     }
 
     public synchronized void setCurrent(long id) {
@@ -454,5 +585,60 @@ public class AccountsStore {
 
     public synchronized void setPluginCatalogUrl(String url) {
         prefs.putString(KEY_PLUGIN_CATALOG_URL, url == null ? "" : url.trim());
+    }
+
+    // ---------- 登录 / 验证助手设置 ----------
+
+    private String readSecretSetting(String key) {
+        String value = prefs.getString(key, "");
+        if (value == null || value.isEmpty()) return "";
+        if (ProxyCrypto.isEncrypted(value)) {
+            String plain = proxyCrypto.decrypt(value);
+            return plain == null ? "" : plain;
+        }
+        return value;
+    }
+
+    /** YesCaptcha clientKey（落盘加密；为空表示未配置）。 */
+    public synchronized String getYesCaptchaKey() {
+        return readSecretSetting(KEY_YESCAPTCHA_KEY);
+    }
+
+    public synchronized void setYesCaptchaKey(String key) {
+        prefs.putString(KEY_YESCAPTCHA_KEY, toPersistedSecret(key == null ? "" : key.trim()));
+    }
+
+    public synchronized String getYesCaptchaBase() {
+        String value = prefs.getString(KEY_YESCAPTCHA_BASE, "");
+        value = value == null ? "" : value.trim();
+        return value.isEmpty() ? "https://api.yescaptcha.com" : value;
+    }
+
+    public synchronized void setYesCaptchaBase(String base) {
+        prefs.putString(KEY_YESCAPTCHA_BASE, base == null ? "" : base.trim());
+    }
+
+    public synchronized boolean isYesCaptchaEnabled() {
+        return prefs.getBoolean(KEY_YESCAPTCHA_ENABLED, true);
+    }
+
+    public synchronized void setYesCaptchaEnabled(boolean enabled) {
+        prefs.putBoolean(KEY_YESCAPTCHA_ENABLED, enabled);
+    }
+
+    public synchronized boolean isAutoLoginEnabled() {
+        return prefs.getBoolean(KEY_AUTO_LOGIN_ENABLED, true);
+    }
+
+    public synchronized void setAutoLoginEnabled(boolean enabled) {
+        prefs.putBoolean(KEY_AUTO_LOGIN_ENABLED, enabled);
+    }
+
+    public synchronized boolean isAutoSelfieEnabled() {
+        return prefs.getBoolean(KEY_AUTO_SELFIE_ENABLED, true);
+    }
+
+    public synchronized void setAutoSelfieEnabled(boolean enabled) {
+        prefs.putBoolean(KEY_AUTO_SELFIE_ENABLED, enabled);
     }
 }

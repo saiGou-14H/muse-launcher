@@ -115,6 +115,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -326,6 +330,8 @@ public class MainActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> installPermissionLauncher;
     private ActivityResultLauncher<String> backupExportLauncher;
     private ActivityResultLauncher<String[]> backupImportLauncher;
+    private ActivityResultLauncher<String[]> twoFactorImportLauncher;
+    private ActivityResultLauncher<String[]> selfiePickerLauncher;
     private boolean pendingExportIncludeCreds = false;
     private ActivityResultLauncher<String[]> importPluginZipLauncher;
 
@@ -364,6 +370,7 @@ public class MainActivity extends AppCompatActivity {
     private final ExecutorService downloadExecutor = new ThreadPoolExecutor(
             0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final Map<String, WebDownloadSession> activeWebDownloads = new ConcurrentHashMap<>();
+    private final Map<String, Long> captchaAttempts = new ConcurrentHashMap<>();
     private String bannerDownloadToken;
     private boolean bannerShowsApkReady;
     private MediaDownloadHelper.SavedMedia lastSavedMedia;
@@ -549,6 +556,10 @@ public class MainActivity extends AppCompatActivity {
                 this::onBackupExportPicked);
         backupImportLauncher = registerForActivityResult(
                 new ActivityResultContracts.OpenDocument(), this::onBackupImportPicked);
+        twoFactorImportLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(), this::onTwoFactorImportPicked);
+        selfiePickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(), this::onSelfiePicked);
         installPermissionLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(), result -> {
                     File apk = pendingInstallApk;
@@ -1243,6 +1254,77 @@ public class MainActivity extends AppCompatActivity {
                 importBackup();
             });
         }
+        TextView gsBtnTwoFactorImport = content.findViewById(R.id.gsBtnTwoFactorImport);
+        if (gsBtnTwoFactorImport != null) {
+            gsBtnTwoFactorImport.setOnClickListener(v -> {
+                dialog.dismiss();
+                importTwoFactorAccounts();
+            });
+        }
+
+        // 登录 / 验证助手：YesCaptcha、自动填充与自拍
+        EditText gsYesKey = content.findViewById(R.id.gsYesKey);
+        EditText gsYesBase = content.findViewById(R.id.gsYesBase);
+        CheckBox gsYesEnabled = content.findViewById(R.id.gsYesEnabled);
+        CheckBox gsAutoLogin = content.findViewById(R.id.gsAutoLogin);
+        CheckBox gsAutoSelfie = content.findViewById(R.id.gsAutoSelfie);
+        TextView gsSelfieStatus = content.findViewById(R.id.gsSelfieStatus);
+        TextView gsBtnSelfiePick = content.findViewById(R.id.gsBtnSelfiePick);
+        TextView gsBtnSelfieClear = content.findViewById(R.id.gsBtnSelfieClear);
+        TextView gsBtnVerificationSave = content.findViewById(R.id.gsBtnVerificationSave);
+        Runnable refreshSelfieCard = () -> {
+            boolean has = selfieFile().exists() && selfieFile().length() > 0;
+            if (gsSelfieStatus != null) {
+                gsSelfieStatus.setText(has
+                        ? getString(R.string.gs_selfie_set_fmt, Math.max(1L, selfieFile().length() / 1024L))
+                        : getString(R.string.gs_selfie_none));
+            }
+            if (gsBtnSelfieClear != null) {
+                gsBtnSelfieClear.setVisibility(has ? View.VISIBLE : View.GONE);
+            }
+        };
+        if (gsYesBase != null) gsYesBase.setText(store.getYesCaptchaBase());
+        if (gsYesEnabled != null) gsYesEnabled.setChecked(store.isYesCaptchaEnabled());
+        if (gsAutoLogin != null) gsAutoLogin.setChecked(store.isAutoLoginEnabled());
+        if (gsAutoSelfie != null) gsAutoSelfie.setChecked(store.isAutoSelfieEnabled());
+        if (gsYesKey != null) {
+            boolean set = !store.getYesCaptchaKey().isEmpty();
+            gsYesKey.setHint(set ? R.string.gs_yescaptcha_key_set_hint : R.string.gs_yescaptcha_key_hint);
+        }
+        refreshSelfieCard.run();
+        if (gsBtnSelfiePick != null) {
+            gsBtnSelfiePick.setOnClickListener(v -> {
+                dialog.dismiss();
+                openSelfiePicker();
+            });
+        }
+        if (gsBtnSelfieClear != null) {
+            gsBtnSelfieClear.setOnClickListener(v -> {
+                File f = selfieFile();
+                if (f.exists() && !f.delete()) {
+                    toast(getString(R.string.toast_selfie_failed));
+                    return;
+                }
+                refreshSelfieCard.run();
+                toast(getString(R.string.toast_selfie_removed));
+            });
+        }
+        if (gsBtnVerificationSave != null) {
+            gsBtnVerificationSave.setOnClickListener(v -> {
+                String key = gsYesKey != null ? gsYesKey.getText().toString().trim() : "";
+                if (!key.isEmpty()) store.setYesCaptchaKey(key);
+                store.setYesCaptchaBase(gsYesBase != null ? gsYesBase.getText().toString().trim() : "");
+                store.setYesCaptchaEnabled(gsYesEnabled == null || gsYesEnabled.isChecked());
+                store.setAutoLoginEnabled(gsAutoLogin == null || gsAutoLogin.isChecked());
+                store.setAutoSelfieEnabled(gsAutoSelfie == null || gsAutoSelfie.isChecked());
+                if (gsYesKey != null) {
+                    gsYesKey.setText("");
+                    gsYesKey.setHint(store.getYesCaptchaKey().isEmpty()
+                            ? R.string.gs_yescaptcha_key_hint : R.string.gs_yescaptcha_key_set_hint);
+                }
+                toast(getString(R.string.toast_verification_saved));
+            });
+        }
 
         // 同步版本更新
         if (gsUpdateSub != null) {
@@ -1825,6 +1907,14 @@ public class MainActivity extends AppCompatActivity {
                         view.evaluateJavascript(MuseFuelHelper.buildFuelBridgeScript(), null);
                     }
                 }
+                if (MuseUrlHelper.isAuthPage(url) && store != null && store.isAutoLoginEnabled()) {
+                    Account acct = store.findById(a.id);
+                    if (acct != null) {
+                        String script = LoginAutomation.buildFillScript(acct);
+                        if (!script.isEmpty()) view.evaluateJavascript(script, null);
+                    }
+                }
+                if (MuseUrlHelper.isAuthPage(url)) scheduleCaptchaAssist(view, a.id, url);
                 view.evaluateJavascript(MediaDownloadHelper.buildRevokeObjectUrlGuardScript(), null);
                 if (a.id != store.getCurrentId()) return;
                 if (webErrored.get((int) a.id, false)) {
@@ -2099,6 +2189,16 @@ public class MainActivity extends AppCompatActivity {
             fileCallback = null;
         }
         clearPendingCameraCapture();
+
+        // 登录/验证页要上传图片时，若已配置自拍且开启自动回传，直接回填。
+        if (shouldAutoUploadSelfie(params)) {
+            Uri selfie = selfieUri();
+            if (selfie != null) {
+                callback.onReceiveValue(new Uri[]{selfie});
+                toast(getString(R.string.toast_selfie_sent));
+                return true;
+            }
+        }
 
         // 优先级 1：用户刚在共享区点击了「投喂给当前账号」，零弹窗直接回填 FileProvider Uri
         Uri armed = consumePendingSharedFeedUri();
@@ -2797,6 +2897,272 @@ public class MainActivity extends AppCompatActivity {
                     .show();
         } catch (Exception e) {
             toast(getString(R.string.toast_backup_import_failed));
+        }
+    }
+
+    // ---------- 登录 / 验证助手：YesCaptcha ----------
+
+    private void scheduleCaptchaAssist(WebView view, long accountId, String url) {
+        if (store == null || !MuseUrlHelper.isAuthPage(url)) return;
+        if (!store.isYesCaptchaEnabled() || store.getYesCaptchaKey().isEmpty()) return;
+        mainHandler.postDelayed(() -> maybeSolveCaptcha(view, accountId, url), 1200L);
+        mainHandler.postDelayed(() -> maybeSolveCaptcha(view, accountId, url), 5000L);
+    }
+
+    private void maybeSolveCaptcha(WebView view, long accountId, String url) {
+        if (view == null || store == null || !store.isYesCaptchaEnabled()) return;
+        if (store.getYesCaptchaKey().isEmpty() || !MuseUrlHelper.isAuthPage(url)) return;
+        if (webViews.get((int) accountId) != view) return;
+        view.evaluateJavascript(CaptchaAutomation.buildFindImageScript(), raw -> {
+            String src = AccountConfigActivity.unquoteJsString(raw);
+            if (src != null && !src.isEmpty()) {
+                solveImageCaptcha(view, accountId, url, src);
+                return;
+            }
+            view.evaluateJavascript(CaptchaAutomation.buildFindRecaptchaScript(), raw2 -> {
+                String found = AccountConfigActivity.unquoteJsString(raw2);
+                if (found == null || found.isEmpty()) return;
+                int split = found.indexOf('|');
+                if (split <= 0 || split >= found.length() - 1) return;
+                String siteKey = found.substring(0, split);
+                String pageUrl = found.substring(split + 1);
+                solveRecaptcha(view, accountId, url, siteKey, pageUrl);
+            });
+        });
+    }
+
+    private void solveImageCaptcha(WebView view, long accountId, String url, String imageUrl) {
+        String key = store.getYesCaptchaKey();
+        if (key.isEmpty()) return;
+        String marker = accountId + "|image|" + imageUrl;
+        Long previous = captchaAttempts.get(marker);
+        long now = System.currentTimeMillis();
+        if (previous != null && now - previous < 45000L) return;
+        rememberCaptchaAttempt(marker, now);
+        downloadExecutor.execute(() -> {
+            try {
+                byte[] image = fetchCaptchaImage(imageUrl);
+                String answer = new YesCaptchaClient(key, store.getYesCaptchaBase(), currentAccountProxy())
+                        .solveImage(image, "https://auth.meta.com/");
+                runOnUiThread(() -> {
+                    if (webViews.get((int) accountId) != view) return;
+                    view.evaluateJavascript(
+                            CaptchaAutomation.buildFillImageAnswerScript(answer), null);
+                    toast(getString(R.string.toast_captcha_solved));
+                });
+            } catch (Exception e) {
+                Log.w("MuseCaptcha", "YesCaptcha image failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private void solveRecaptcha(WebView view, long accountId, String url,
+                                String siteKey, String pageUrl) {
+        String key = store.getYesCaptchaKey();
+        if (key.isEmpty()) return;
+        String marker = accountId + "|recaptcha|" + siteKey;
+        Long previous = captchaAttempts.get(marker);
+        long now = System.currentTimeMillis();
+        if (previous != null && now - previous < 45000L) return;
+        rememberCaptchaAttempt(marker, now);
+        downloadExecutor.execute(() -> {
+            try {
+                String token = new YesCaptchaClient(key, store.getYesCaptchaBase(), currentAccountProxy())
+                        .solveRecaptcha(pageUrl, siteKey);
+                runOnUiThread(() -> {
+                    if (webViews.get((int) accountId) != view) return;
+                    view.evaluateJavascript(
+                            CaptchaAutomation.buildFillRecaptchaTokenScript(token), null);
+                    toast(getString(R.string.toast_captcha_solved));
+                });
+            } catch (Exception e) {
+                Log.w("MuseCaptcha", "YesCaptcha reCAPTCHA failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private void rememberCaptchaAttempt(String marker, long now) {
+        if (captchaAttempts.size() > 256) captchaAttempts.clear();
+        captchaAttempts.put(marker, now);
+    }
+
+    private byte[] fetchCaptchaImage(String imageUrl) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(imageUrl);
+            MediaDownloadHelper.ProxySpec proxySpec =
+                    MediaDownloadHelper.parseProxy(currentAccountProxy());
+            if (proxySpec != null) {
+                Proxy proxy = new Proxy(proxySpec.type,
+                        InetSocketAddress.createUnresolved(proxySpec.host, proxySpec.port));
+                conn = (HttpURLConnection) url.openConnection(proxy);
+                if (proxySpec.type == Proxy.Type.HTTP && proxySpec.user != null) {
+                    String cred = proxySpec.user + ":" + proxySpec.pass;
+                    conn.setRequestProperty("Proxy-Authorization", "Basic "
+                            + java.util.Base64.getEncoder().encodeToString(
+                                    cred.getBytes(StandardCharsets.UTF_8)));
+                }
+            } else {
+                conn = (HttpURLConnection) url.openConnection();
+            }
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", currentWebView != null
+                    ? currentWebView.getSettings().getUserAgentString() : "Mozilla/5.0");
+            conn.setRequestProperty("Accept", "image/*");
+            conn.setRequestProperty("Referer", "https://auth.meta.com/");
+            String cookie = CookieManager.getInstance().getCookie(imageUrl);
+            if (cookie == null || cookie.isEmpty()) {
+                cookie = CookieManager.getInstance().getCookie("https://auth.meta.com/");
+            }
+            if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
+            if (conn.getResponseCode() != 200) throw new IOException("captcha HTTP " + conn.getResponseCode());
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    if (out.size() > 2 * 1024 * 1024) throw new IOException("captcha image too large");
+                }
+                return out.toByteArray();
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // ---------- 登录 / 验证助手：自拍 ----------
+
+    private File selfieFile() {
+        return new File(new File(getFilesDir(), "ufac_selfie"), "selfie.jpg");
+    }
+
+    private long selfieSize() {
+        File f = selfieFile();
+        return f.exists() ? f.length() : 0L;
+    }
+
+    private Uri selfieUri() {
+        File f = selfieFile();
+        if (!f.exists() || f.length() <= 0) return null;
+        try {
+            return FileProvider.getUriForFile(
+                    this, BuildConfig.APPLICATION_ID + ".fileprovider", f);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private boolean shouldAutoUploadSelfie(WebChromeClient.FileChooserParams params) {
+        if (store == null || !store.isAutoSelfieEnabled()) return false;
+        if (params == null || params.getAcceptTypes() == null) return false;
+        String url = currentWebView != null ? currentWebView.getUrl() : "";
+        if (!MuseUrlHelper.isAuthPage(url)) return false;
+        String mime = FileChooserHelper.resolveChooserMimeType(params.getAcceptTypes());
+        return "image/*".equals(mime) && selfieSize() > 0;
+    }
+
+    private void openSelfiePicker() {
+        if (selfiePickerLauncher == null) return;
+        try {
+            selfiePickerLauncher.launch(new String[]{"image/*"});
+        } catch (Exception e) {
+            toast(getString(R.string.toast_selfie_failed));
+        }
+    }
+
+    private void onSelfiePicked(Uri uri) {
+        if (uri == null) return;
+        downloadExecutor.execute(() -> {
+            try {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("openInputStream returned null");
+                    BitmapFactory.decodeStream(in, null, bounds);
+                }
+                int sample = 1;
+                int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+                while (maxSide / sample > 1600) sample *= 2;
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = sample;
+                Bitmap bmp;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("openInputStream returned null");
+                    bmp = BitmapFactory.decodeStream(in, null, options);
+                }
+                if (bmp == null) throw new IOException("decode failed");
+                File file = selfieFile();
+                File dir = file.getParentFile();
+                if (dir != null && !dir.exists() && !dir.mkdirs()) throw new IOException("mkdir failed");
+                try (OutputStream out = new java.io.FileOutputStream(file)) {
+                    if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
+                        throw new IOException("compress failed");
+                    }
+                } finally {
+                    bmp.recycle();
+                }
+                runOnUiThread(() -> toast(getString(R.string.toast_selfie_saved)));
+            } catch (Exception e) {
+                runOnUiThread(() -> toast(getString(R.string.toast_selfie_failed)));
+            }
+        });
+    }
+
+    // ---------- 2FA 文本批量导入 ----------
+
+    private void importTwoFactorAccounts() {
+        if (twoFactorImportLauncher == null) return;
+        try {
+            twoFactorImportLauncher.launch(new String[]{
+                    "text/plain", "text/*", "application/octet-stream"
+            });
+        } catch (Exception e) {
+            toast(getString(R.string.toast_twofa_import_failed));
+        }
+    }
+
+    /** 选择文件后只解析「邮箱----密码----2FA Secret」文本；不展示或记录原始凭据。 */
+    private void onTwoFactorImportPicked(Uri uri) {
+        if (uri == null || store == null) return;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("openInputStream returned null");
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            String raw = buf.toString(StandardCharsets.UTF_8.name());
+            TwoFactorImport.Result result = TwoFactorImport.parse(raw);
+            if (result.accounts.isEmpty()) {
+                toast(getString(R.string.toast_twofa_import_corrupt));
+                return;
+            }
+            int add = 0;
+            int update = 0;
+            for (Account account : result.accounts) {
+                if (store.findByEmail(account.email) != null) update++;
+                else add++;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.twofa_import_title)
+                    .setMessage(getString(R.string.twofa_import_msg,
+                            result.accounts.size(), add, update, result.skipped))
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .setPositiveButton(R.string.gs_2fa_import, (d, w) -> {
+                        AccountsStore.TwoFactorImportSummary summary =
+                                store.importTwoFactorAccounts(result.accounts);
+                        if (summary.total() <= 0) {
+                            toast(getString(R.string.toast_twofa_import_failed));
+                            return;
+                        }
+                        renderAccounts();
+                        toast(getString(R.string.toast_twofa_import_ok,
+                                summary.added, summary.updated));
+                    })
+                    .show();
+        } catch (Exception e) {
+            toast(getString(R.string.toast_twofa_import_failed));
         }
     }
 
@@ -4114,7 +4480,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         String name = renameInput != null ? renameInput.getText().toString().trim() : "";
-        if (name.length() > 16) name = name.substring(0, 16);
+        if (name.length() > 64) name = name.substring(0, 64);
         if (name.isEmpty() || name.equals(a.name)) {
             renderAccounts();
             return;
@@ -10376,6 +10742,8 @@ public class MainActivity extends AppCompatActivity {
             toast(getString(R.string.toast_store_corrupt));
         } else if ("proxy-decrypt".equals(n)) {
             toast(getString(R.string.toast_proxy_decrypt_failed));
+        } else if ("secret-decrypt".equals(n)) {
+            toast(getString(R.string.toast_secret_decrypt_failed));
         }
     }
 
