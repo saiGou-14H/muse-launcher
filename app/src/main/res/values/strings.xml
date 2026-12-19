@@ -543,4 +543,9 @@ Success %3$d · Failed %4$d
     <string name="plugin_btn_return">Return to Plugin</string>
     <string name="plugin_btn_close">Close plugin</string>
     <string name="plugin_diag_title">Muse Fuel Bridge Diagnostics</string>
+    <string name="config_protocol_login">2FA Protocol Login</string>
+    <string name="btn_import_2fa">Import 2FA</string>
+    <string name="toast_protocol_login_need_creds">Set email, password and 2FA Secret first</string>
+    <string name="status_needs_card">Bank card verification required</string>
+    <string name="cd_account_needs_card">Bank card verification required</string>
 </resources>

@@ -162,6 +162,8 @@ public class MainActivity extends AppCompatActivity {
 
     private AccountsStore store;
     private ProfileStore profileStore;
+    private boolean legacyWebViewMode = false;
+    private boolean batchLoginProtocolStart = false;
     private boolean darkTheme = true;
 
     private View rootFrame;
@@ -388,6 +390,8 @@ public class MainActivity extends AppCompatActivity {
     private LruAccountRegistry<WebView> webViews = new LruAccountRegistry<>(3);
     private final SparseArray<Boolean> webLoaded = new SparseArray<>();
     private volatile boolean batchLoginRunning = false;
+    private volatile boolean batchLoginForceProtocol = false;
+    private volatile boolean protocolSessionFinishing = false;
     private final ArrayDeque<Long> batchLoginQueue = new ArrayDeque<>();
     private int batchLoginTotal = 0;
     private int batchLoginDone = 0;
@@ -473,17 +477,21 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            showWebViewUpgradeDialog();
-            return;
+            if (!BuildConfig.LEGACY_WEBVIEW) {
+                showWebViewUpgradeDialog();
+                return;
+            }
+            // 仅测试构建：旧版 WebView 没有 Multi-Profile，用默认 Profile 验证协议登录。
+            legacyWebViewMode = true;
         }
-        if (BuildConfig.DEBUG) {
+        if (BuildConfig.DEBUG || BuildConfig.LEGACY_WEBVIEW) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
 
         setContentView(R.layout.activity_main);
         webViews = new LruAccountRegistry<>(resolveWebViewCapacity());
         checkStoreNotice();
-        profileStore = ProfileStore.getInstance();
+        if (!legacyWebViewMode) profileStore = ProfileStore.getInstance();
 
         rootFrame = findViewById(R.id.rootFrame);
         drawerLayout = findViewById(R.id.drawerLayout);
@@ -664,6 +672,8 @@ public class MainActivity extends AppCompatActivity {
         btnDrawerThemeToggle.setOnClickListener(v -> setDarkTheme(!darkTheme, true));
         btnRailAdd.setOnClickListener(v -> addAccount());
         btnAddAccount.setOnClickListener(v -> addAccount());
+        View btnImport2fa = findViewById(R.id.btnImport2fa);
+        if (btnImport2fa != null) btnImport2fa.setOnClickListener(v -> importTwoFactorAccounts());
         findViewById(R.id.btnEmptyAdd).setOnClickListener(v -> addAccount());
         btnFullscreen.setOnClickListener(v -> enterFullscreen());
         setupBackToMuseButton();
@@ -812,6 +822,7 @@ public class MainActivity extends AppCompatActivity {
         } else if (launchIntent != null) {
             handleLaunchExtras(launchIntent);
         }
+        handlePendingProtocolLogin();
     }
 
     /** 消费一次性启动参数，避免退出全屏/切号后重建 Activity 又重放旧快捷方式。 */
@@ -960,10 +971,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void dumpAuthState() {
         for (Account a : store.all()) {
-            Profile p = profileStore.getProfile(profileName(a.id));
+            CookieManager cm = cookieManagerForAccount(a.id);
             String cookies = null;
             try {
-                cookies = p != null ? p.getCookieManager().getCookie("https://muse.ai/") : null;
+                cookies = cm != null ? cm.getCookie("https://muse.ai/") : null;
             } catch (Exception ignored) {
             }
             Log.i("MuseAuth", "acct=" + a.id + " name=" + a.name
@@ -1695,11 +1706,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void syncThemeCookie(long accountId) {
-        if (profileStore == null) return;
+        CookieManager cm = cookieManagerForAccount(accountId);
+        if (cm == null) return;
         try {
-            Profile p = profileStore.getProfile(profileName(accountId));
-            if (p == null) return;
-            CookieManager cm = p.getCookieManager();
             String existing = cm.getCookie(START_URL);
             cm.setCookie(START_URL, ThemeCookieHelper.buildClearHostThemeCookieHeader());
             cm.setCookie(START_URL, ThemeCookieHelper.buildThemeCookieHeader(existing, darkTheme));
@@ -1954,6 +1963,7 @@ public class MainActivity extends AppCompatActivity {
                 if (protocolForThis && protocolStage == PROTO_LOADING) {
                     if (MuseUrlHelper.isMusePage(url)) {
                         // 未登录时首页也可能直接落到 /login，仍在 muse.ai 同源下即可发起协议请求。
+                        Log.i("MuseProtocol", "trigger restart url=" + url);
                         protocolStage = PROTO_RESTART;
                         runProtocolRestart();
                     } else if (url != null && !url.isEmpty() && !"about:blank".equals(url)
@@ -2117,7 +2127,7 @@ public class MainActivity extends AppCompatActivity {
 
         // Profile 必须在任何页面加载前设置，且每个 WebView 只能设置一次
         try {
-            WebViewCompat.setProfile(wv, profileName(a.id));
+            if (!legacyWebViewMode) WebViewCompat.setProfile(wv, profileName(a.id));
         } catch (Exception e) {
             wv.destroy();
             toast(getString(R.string.toast_profile_create_failed, e.getMessage()));
@@ -2126,9 +2136,8 @@ public class MainActivity extends AppCompatActivity {
 
         // 允许第三方 Cookie（muse.ai 空间 iframe 托管在 *.metaaiusercontent.com，默认禁用三方 Cookie 会导致空间打不开）
         try {
-            Profile p = profileStore.getProfile(profileName(a.id));
-            if (p != null) {
-                CookieManager cm = p.getCookieManager();
+            CookieManager cm = cookieManagerForAccount(a.id);
+            if (cm != null) {
                 cm.setAcceptCookie(true);
                 cm.setAcceptThirdPartyCookies(wv, true);
             }
@@ -2139,7 +2148,7 @@ public class MainActivity extends AppCompatActivity {
         ProxyHelper.applyForAccount(a.id, a.proxy);
         loadStartAt.put((int) a.id, SystemClock.uptimeMillis());
         Log.i("MusePerf", "load start id=" + a.id);
-        wv.loadUrl(START_URL);
+        wv.loadUrl(batchLoginProtocolStart ? PROTOCOL_HOME_FALLBACK_URL : START_URL);
         if (background) wv.setVisibility(View.INVISIBLE);
         webContainer.addView(wv);
         webViews.put(a.id, wv);
@@ -2159,7 +2168,7 @@ public class MainActivity extends AppCompatActivity {
         WebSettings cs = child.getSettings();
         cs.setJavaScriptEnabled(true);
         try {
-            WebViewCompat.setProfile(child, profileName(accountId));
+            if (!legacyWebViewMode) WebViewCompat.setProfile(child, profileName(accountId));
         } catch (Exception e) {
             child.destroy();
             return false;
@@ -2565,6 +2574,7 @@ public class MainActivity extends AppCompatActivity {
         Account cur = store.findById(store.getCurrentId());
         if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
         else ProxyHelper.apply("");
+        handlePendingProtocolLogin();
     }
 
     @Override
@@ -2581,11 +2591,9 @@ public class MainActivity extends AppCompatActivity {
         }
         // 只刷新存在存活 WebView 的账号 Cookie，避免遍历全部账号造成主线程无谓 IPC 与磁盘刷写
         try {
-            if (profileStore != null) {
-                for (Long aliveId : webViews.snapshot().keySet()) {
-                    Profile p = profileStore.getProfile(profileName(aliveId));
-                    if (p != null) p.getCookieManager().flush();
-                }
+            for (Long aliveId : webViews.snapshot().keySet()) {
+                CookieManager cm = cookieManagerForAccount(aliveId);
+                if (cm != null) cm.flush();
             }
         } catch (Exception ignored) {
         }
@@ -3274,11 +3282,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean isAccountLogged(Account account) {
-        if (account == null || profileStore == null) return false;
+        if (account == null) return false;
         try {
-            Profile p = profileStore.getProfile(profileName(account.id));
-            if (p == null) return false;
-            String cookies = p.getCookieManager().getCookie("https://muse.ai/");
+            CookieManager cm = cookieManagerForAccount(account.id);
+            if (cm == null) return false;
+            String cookies = cm.getCookie("https://muse.ai/");
             return cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
         } catch (Exception e) {
             return false;
@@ -3287,8 +3295,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void flushProfileCookies(long accountId) {
         try {
-            Profile p = profileStore != null ? profileStore.getProfile(profileName(accountId)) : null;
-            if (p != null) p.getCookieManager().flush();
+            CookieManager cm = cookieManagerForAccount(accountId);
+            if (cm != null) cm.flush();
         } catch (Exception ignored) {
         }
     }
@@ -3299,6 +3307,7 @@ public class MainActivity extends AppCompatActivity {
             toast(getString(R.string.toast_batch_login_running));
             return;
         }
+        batchLoginForceProtocol = false;
         Set<Long> seen = new HashSet<>();
         batchLoginQueue.clear();
         int already = 0;
@@ -3350,6 +3359,7 @@ public class MainActivity extends AppCompatActivity {
         batchLoginCurrent = account;
         batchLoginWebView = null;
         batchLoginCreatedWebView = false;
+        protocolSessionFinishing = false;
         protocolStage = PROTO_NONE;
         protocolCsrf = "";
         protocolWaterfall = "";
@@ -3362,7 +3372,7 @@ public class MainActivity extends AppCompatActivity {
             batchLoginDialog.setMessage(getString(R.string.batch_login_progress,
                     batchLoginDone + 1, batchLoginTotal, batchLoginOk, batchLoginFail, label));
         }
-        if (isAccountLogged(account)) {
+        if (isAccountLogged(account) && !batchLoginForceProtocol) {
             markAccountLogged(account);
             completeBatchLogin(true);
             return;
@@ -3376,22 +3386,142 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startWebViewBatchLogin(Account account) {
+        boolean protocolMode = protocolStage == PROTO_LOADING;
         boolean existed = webViews.get(account.id) != null;
-        WebView wv = getOrCreateWebView(account, true);
+        WebView wv;
+        batchLoginProtocolStart = protocolMode;
+        try {
+            wv = getOrCreateWebView(account, true);
+        } finally {
+            batchLoginProtocolStart = false;
+        }
         if (wv == null) {
             failBatchLogin(account, getString(R.string.batch_login_webview_failed));
             return;
         }
         batchLoginWebView = wv;
         batchLoginCreatedWebView = !existed;
-        if (existed) wv.loadUrl(START_URL);
+        // 协议登录用同源静态页，避免 Muse 首页脚本同时 restart 造成 CSRF 竞争。
+        if (existed) wv.loadUrl(protocolMode ? PROTOCOL_HOME_FALLBACK_URL : START_URL);
         batchLoginDeadline = System.currentTimeMillis() + 120000L;
         mainHandler.postDelayed(this::checkBatchLogin, 1200L);
+    }
+
+    private void handlePendingProtocolLogin() {
+        long id = ProtocolLoginRequest.consume();
+        if (id < 0 || store == null || isFinishing() || isDestroyed()) return;
+        Account account = store.findById(id);
+        if (account == null) return;
+        mainHandler.post(() -> startProtocolLogin(account));
+    }
+
+    /** 从账号配置主动触发一次纯协议登录（忽略已有 cookie，强制重走 2FA/UFAC）。 */
+    private void startProtocolLogin(Account account) {
+        if (account == null || store == null) return;
+        if (batchLoginRunning) {
+            toast(getString(R.string.toast_batch_login_running));
+            return;
+        }
+        if (account.email == null || account.email.trim().isEmpty()
+                || account.password == null || account.password.isEmpty()
+                || account.totpSecret == null || account.totpSecret.trim().isEmpty()
+                || !TotpHelper.isValidSecret(account.totpSecret)) {
+            toast(getString(R.string.toast_protocol_login_need_creds));
+            return;
+        }
+        batchLoginForceProtocol = true;
+        batchLoginQueue.clear();
+        batchLoginQueue.add(account.id);
+        batchLoginTotal = 1;
+        batchLoginDone = 0;
+        batchLoginOk = 0;
+        batchLoginFail = 0;
+        batchLoginCurrent = null;
+        batchLoginWebView = null;
+        batchLoginCreatedWebView = false;
+        protocolSessionFinishing = false;
+        batchLoginRunning = true;
+        batchLoginDialog = new ProgressDialog(this);
+        batchLoginDialog.setTitle(R.string.batch_login_title);
+        batchLoginDialog.setMessage(getString(R.string.batch_login_preparing));
+        batchLoginDialog.setCancelable(false);
+        batchLoginDialog.show();
+        processNextBatchLogin();
+    }
+
+    /** bootstrap 后先用 auth/check 探测；若被 checkpoint 拦截，则执行纯协议 UFAC。 */
+    private void startProtocolSessionFinisher(Account account) {
+        if (protocolSessionFinishing || account == null) return;
+        protocolSessionFinishing = true;
+        batchLoginDeadline = System.currentTimeMillis() + 300000L;
+        final long accountId = account.id;
+        final String proxy = account.proxy == null ? "" : account.proxy;
+        final CookieManager cm = cookieManagerForAccount(accountId);
+        final java.io.File selfie = selfieFile();
+        final byte[] selfieBytes;
+        try {
+            selfieBytes = selfie.exists() && selfie.length() > 0
+                    ? java.nio.file.Files.readAllBytes(selfie.toPath()) : new byte[0];
+        } catch (Exception e) {
+            runOnUiThread(() -> {
+                protocolSessionFinishing = false;
+                protocolStage = PROTO_NONE;
+                Account latest = store.findById(accountId);
+                if (latest != null) failBatchLogin(latest, "读取自拍失败: " + e.getMessage());
+                else completeBatchLogin(false);
+            });
+            return;
+        }
+        final String yesKey = store.getYesCaptchaKey();
+        final String yesBase = store.getYesCaptchaBase();
+        new Thread(() -> {
+            MetaUfacClient.Result result;
+            try {
+                result = new MetaUfacClient(getApplicationContext(), cm, proxy,
+                        yesKey, yesBase, selfieBytes).ensureSessionAndUfac();
+            } catch (Exception e) {
+                result = MetaUfacClient.Result.fail("ufac", e.getClass().getSimpleName()
+                        + ": " + e.getMessage(), 0);
+            }
+            final MetaUfacClient.Result res = result;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                protocolSessionFinishing = false;
+                protocolStage = PROTO_NONE;
+                Account latest = store.findById(accountId);
+                if (latest == null) {
+                    failBatchLogin(account, "账号已不存在");
+                    return;
+                }
+                if (res.ok) {
+                    Log.i("MuseProtocol", "ufac ok final=" + res.finalUrl);
+                    markAccountLogged(latest);
+                    if (!batchLoginCreatedWebView) {
+                        WebView wv = webViews.get((int) accountId);
+                        if (wv != null) wv.loadUrl(START_URL);
+                    }
+                    completeBatchLogin(true);
+                } else {
+                    Log.w("MuseProtocol", "ufac failed stage=" + res.stage + " error=" + res.error);
+                    String message;
+                    if ("frl_credit_card".equals(res.stage)
+                            || "access_verification".equals(res.stage)) {
+                        latest.needsCardVerification = true;
+                        store.save();
+                        message = "人机验证与自拍已通过，但账号仍被 Meta 年龄验证/绑信用卡拦截";
+                    } else {
+                        message = "人机/自拍验证失败: " + res.error;
+                    }
+                    failBatchLogin(latest, message);
+                }
+            });
+        }, "MuseUfac").start();
     }
 
     /** 用隐藏 WebView 的 Chrome 引擎执行原生协议登录；失败时回退 WebView 自动填充。 */
     private void protocolLoginAsync(Account account) {
         protocolStage = PROTO_LOADING;
+        protocolSessionFinishing = false;
         protocolCsrf = "";
         protocolWaterfall = UUID.randomUUID().toString();
         protocolPasswordEnvelope = "";
@@ -3485,7 +3615,9 @@ public class MainActivity extends AppCompatActivity {
         }
         String stage = obj.optString("stage", "");
         if (!obj.optBoolean("ok", false)) {
-            fallbackProtocolLogin("协议 " + stage + " 失败: " + obj.optString("error", ""));
+            String error = obj.optString("error", "");
+            Log.w("MuseProtocol", "stage=" + stage + " error=" + error);
+            fallbackProtocolLogin("协议 " + stage + " 失败: " + error);
             return;
         }
         if ("restart".equals(stage)) {
@@ -3524,6 +3656,7 @@ public class MainActivity extends AppCompatActivity {
         if (account == null) return;
         protocolStage = PROTO_NONE;
         account.loginError = reason == null ? "" : reason;
+        Log.w("MuseProtocol", "fallback reason=" + account.loginError);
         WebView wv = batchLoginWebView;
         if (wv != null) {
             batchLoginDeadline = System.currentTimeMillis() + 120000L;
@@ -3536,16 +3669,28 @@ public class MainActivity extends AppCompatActivity {
     private void checkBatchLogin() {
         if (!batchLoginRunning || batchLoginCurrent == null) return;
         Account account = batchLoginCurrent;
-        if (isAccountLogged(account)) {
-            markAccountLogged(account);
-            completeBatchLogin(true);
+        if (protocolSessionFinishing) {
+            mainHandler.postDelayed(this::checkBatchLogin, 1000L);
             return;
+        }
+        if (isAccountLogged(account)) {
+            if (protocolStage == PROTO_BOOTSTRAP) {
+                startProtocolSessionFinisher(account);
+                mainHandler.postDelayed(this::checkBatchLogin, 1000L);
+                return;
+            }
+            if (protocolStage == PROTO_NONE || !batchLoginForceProtocol) {
+                markAccountLogged(account);
+                completeBatchLogin(true);
+                return;
+            }
         }
         if (System.currentTimeMillis() >= batchLoginDeadline) {
             account.logged = false;
             account.initialized = false;
             account.loginError = protocolStage == PROTO_BOOTSTRAP
                     ? "协议引导超时" : getString(R.string.batch_login_timeout);
+            Log.w("MuseProtocol", "timeout stage=" + protocolStage + " error=" + account.loginError);
             store.save();
             protocolStage = PROTO_NONE;
             completeBatchLogin(false);
@@ -3565,6 +3710,7 @@ public class MainActivity extends AppCompatActivity {
         account.logged = true;
         account.initialized = true;
         account.loginError = "";
+        account.needsCardVerification = false;
         store.save();
         flushProfileCookies(account.id);
     }
@@ -3587,6 +3733,7 @@ public class MainActivity extends AppCompatActivity {
         batchLoginWebView = null;
         batchLoginCreatedWebView = false;
         protocolStage = PROTO_NONE;
+        protocolSessionFinishing = false;
         protocolCsrf = "";
         protocolWaterfall = "";
         protocolPasswordEnvelope = "";
@@ -3604,9 +3751,11 @@ public class MainActivity extends AppCompatActivity {
 
     private void finishBatchLogin() {
         batchLoginRunning = false;
+        batchLoginForceProtocol = false;
         batchLoginCurrent = null;
         batchLoginWebView = null;
         batchLoginCreatedWebView = false;
+        protocolSessionFinishing = false;
         protocolStage = PROTO_NONE;
         protocolCsrf = "";
         protocolWaterfall = "";
@@ -3618,6 +3767,7 @@ public class MainActivity extends AppCompatActivity {
         }
         renderAccounts();
         refreshLogged(true);
+        Log.i("MuseProtocol", "batch finished ok=" + batchLoginOk + " fail=" + batchLoginFail);
         toast(getString(R.string.toast_batch_login_done, batchLoginOk, batchLoginFail));
     }
 
@@ -3709,8 +3859,7 @@ public class MainActivity extends AppCompatActivity {
         CookieManager accountCookies = null;
         String accountProxy = "";
         try {
-            Profile p = profileStore != null ? profileStore.getProfile(profileName(accountId)) : null;
-            if (p != null) accountCookies = p.getCookieManager();
+            accountCookies = cookieManagerForAccount(accountId);
             Account acct = store != null ? store.findById(accountId) : null;
             if (acct != null && acct.proxy != null) accountProxy = acct.proxy;
         } catch (Exception ignored) {
@@ -4995,13 +5144,19 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         try {
-            Profile p = profileStore.getProfile(profileName(id));
-            if (p != null) {
-                p.getCookieManager().removeAllCookies(null);
-                p.getCookieManager().flush();
-                p.getWebStorage().deleteAllData();
+            if (legacyWebViewMode) {
+                CookieManager cm = CookieManager.getInstance();
+                cm.removeAllCookies(null);
+                cm.flush();
+            } else if (profileStore != null) {
+                Profile p = profileStore.getProfile(profileName(id));
+                if (p != null) {
+                    p.getCookieManager().removeAllCookies(null);
+                    p.getCookieManager().flush();
+                    p.getWebStorage().deleteAllData();
+                }
+                profileStore.deleteProfile(profileName(id));
             }
-            profileStore.deleteProfile(profileName(id));
         } catch (Exception ignored) {
         }
         // 销毁该账号的 WebView 实例
@@ -5061,11 +5216,11 @@ public class MainActivity extends AppCompatActivity {
         for (int i = probeIndex; i < end; i++) {
             Account a = probeQueue.get(i);
             try {
-                Profile p = profileStore.getProfile(profileName(a.id));
+                CookieManager cm = cookieManagerForAccount(a.id);
                 // 不能用 hasCookies()：匿名访问也会落下 Cloudflare/Meta 埋点 cookie，一律误判已登录。
                 // 只认 muse.ai 的登录会话 cookie hatch_sess。
-                String cookies = p != null
-                        ? p.getCookieManager().getCookie("https://muse.ai/") : null;
+                String cookies = cm != null
+                        ? cm.getCookie("https://muse.ai/") : null;
                 boolean logged = cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
                 if (logged != a.logged) {
                     a.logged = logged;
@@ -5080,6 +5235,22 @@ public class MainActivity extends AppCompatActivity {
 
     private String profileName(long id) {
         return "acct_" + id;
+    }
+
+    /** 测试构建下旧 WebView 没有 Multi-Profile，统一走系统默认 Cookie/Profile。 */
+    private Profile getProfileForAccount(long id) {
+        if (legacyWebViewMode || profileStore == null) return null;
+        try {
+            return profileStore.getProfile(profileName(id));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private CookieManager cookieManagerForAccount(long id) {
+        if (legacyWebViewMode) return CookieManager.getInstance();
+        Profile p = getProfileForAccount(id);
+        return p != null ? p.getCookieManager() : null;
     }
 
     // ---------- 渲染 ----------
@@ -5469,6 +5640,15 @@ public class MainActivity extends AppCompatActivity {
         }
         wrap.addView(tile, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
 
+        if (a.needsCardVerification) {
+            TextView warn = makeWarnBadge(tc);
+            FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(dp(15), dp(15),
+                    Gravity.TOP | Gravity.END);
+            wlp.topMargin = dp(1);
+            wlp.rightMargin = dp(1);
+            wrap.addView(warn, wlp);
+        }
+
         View dot = new View(this);
         dot.setBackground(ContextCompat.getDrawable(tc,
                 a.logged ? R.drawable.bg_dot_on : R.drawable.bg_dot_off));
@@ -5480,6 +5660,32 @@ public class MainActivity extends AppCompatActivity {
 
         row.setOnClickListener(v -> switchTo(a.id, true));
         return row;
+    }
+
+    private TextView makeWarnBadge(Context tc) {
+        TextView badge = new TextView(this);
+        badge.setText("!");
+        badge.setTextColor(Color.WHITE);
+        badge.setTextSize(10f);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(0, 0, 0, 0);
+        badge.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_warn_badge));
+        badge.setContentDescription(getString(R.string.cd_account_needs_card));
+        badge.setTooltipText(getString(R.string.cd_account_needs_card));
+        return badge;
+    }
+
+    private View makeDrawerAvatar(Context tc, Account a) {
+        View tile = makeTile(tc, a, dp(40), 20f);
+        if (!a.needsCardVerification) return tile;
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(tile, new FrameLayout.LayoutParams(dp(40), dp(40)));
+        TextView badge = makeWarnBadge(tc);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(dp(16), dp(16),
+                Gravity.TOP | Gravity.END);
+        frame.addView(badge, blp);
+        return frame;
     }
 
     private View makeDrawerRow(Context tc, Account a) {
@@ -5566,7 +5772,7 @@ public class MainActivity extends AppCompatActivity {
         // 常规态
         row.setBackground(ContextCompat.getDrawable(tc, a.id == store.getCurrentId()
                 ? R.drawable.bg_row_active : R.drawable.bg_row));
-        row.addView(makeTile(tc, a, dp(40), 20f));
+        row.addView(makeDrawerAvatar(tc, a));
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
@@ -5584,13 +5790,17 @@ public class MainActivity extends AppCompatActivity {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(name);
 
-        String status = getString(a.logged ? R.string.status_logged : R.string.status_not_logged);
+        int warnColor = 0xFFF59E0B;
+        String status = a.needsCardVerification
+                ? getString(R.string.status_needs_card)
+                : getString(a.logged ? R.string.status_logged : R.string.status_not_logged);
         SpannableString ss = new SpannableString("●  " + status);
-        ss.setSpan(new ForegroundColorSpan(a.logged ? colorGreen : colorDotOff),
+        ss.setSpan(new ForegroundColorSpan(a.needsCardVerification
+                        ? warnColor : (a.logged ? colorGreen : colorDotOff)),
                 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         TextView sub = new TextView(this);
         sub.setText(ss);
-        sub.setTextColor(colorMuted);
+        sub.setTextColor(a.needsCardVerification ? warnColor : colorMuted);
         sub.setTextSize(11.5f);
         sub.setPadding(0, dp(3), 0, 0);
         sub.setMaxLines(1);

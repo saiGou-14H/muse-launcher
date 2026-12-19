@@ -293,7 +293,22 @@
                     android:paddingTop="8dp"
                     android:paddingBottom="8dp"
                     android:text="@string/config_copy_totp"
-                    android:textColor="@color/btn_gray_text"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/cfgProtocolLogin"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="9dp"
+                    android:background="@drawable/bg_editbtn_ok"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/config_protocol_login"
+                    android:textColor="#FFFFFFFF"
                     android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>

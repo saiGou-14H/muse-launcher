@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases"><img src="https://img.shields.io/badge/Release-v1.6.4-blue" alt="Release v1.6.4"></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/Release-v1.6.5-blue" alt="Release v1.6.5"></a>
   <img src="https://img.shields.io/badge/Android-10%2B-green" alt="Android 10+">
   <img src="https://img.shields.io/badge/System%20WebView-115%2B-orange" alt="System WebView 115+">
   <img src="https://img.shields.io/badge/Language-%E4%B8%AD%E6%96%87%20%7C%20English-purple" alt="Bilingual">
@@ -45,8 +45,11 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 | 🔌 Clash 端口探测 | 自动扫描本机 Clash 端口 `7890–7899` 并逐口判定 HTTP / SOCKS5 协议，一键填入 |
 | 💾 账号备份导出 / 导入（v1.6.0） | 全局设置支持 JSON 备份与恢复（默认不含代理账密，显式勾选才包含；导入按 ID 原地更新避免重复建号） |
 | 🔐 2FA 批量导入 | 全局设置支持直接粘贴或从文件读取 `邮箱----密码----2FA Secret`，一行一个批量创建账号；按邮箱去重更新，同邮箱新行覆盖旧行。密码与 TOTP secret 使用 Android Keystore 加密落盘 |
-| ⚡ 导入后自动登录 | 导入确认后逐号执行 App 内置协议登录（密码 + TOTP → frl token → session bootstrap），把返回 Cookie 注入对应 WebView Profile；协议失败时回退 WebView 自动填充 |
-| 🧩 登录 / 验证助手 | 全局设置配置 YesCaptcha clientKey 与服务地址；登录页自动填充邮箱、密码和当前 6 位 TOTP 数字验证码；识别 tfbimage 图片/数字验证码并回填 |
+| ⚡ 导入后自动登录 | 导入确认后逐号执行 App 内置纯协议登录（密码 + TOTP → frl token → session bootstrap），把返回 Cookie 注入对应 WebView Profile；协议失败时回退 WebView 自动填充 |
+| 🛡️ UFAC 纯协议验证 | 登录后自动执行 `auth/check → checkpoint → 文字/图片验证码/reCAPTCHA → 自拍上传 → 审核轮询 → 恢复 OIDC`；不依赖页面点击 |
+| 💳 银行卡验证提示 | 人机与自拍通过后若 Meta 仍要求年龄验证/绑卡，账号左侧头像显示橙色 `!`，账号列表显示“需银行卡验证” |
+| 🔐 2FA 快捷入口 | 侧栏直接“导入 2FA”；账号配置新增“2FA 协议登录”按钮，可主动强制重走完整纯协议登录 |
+| 🧩 登录 / 验证助手 | 全局设置配置 YesCaptcha clientKey（[注册入口](https://yescaptcha.com/i/YD3pqm/)）与服务地址；登录页自动填充邮箱、密码和当前 6 位 TOTP 数字验证码；识别 tfbimage 图片/数字验证码并回填 |
 | 🤳 自拍验证 | 全局设置选择一张共用自拍图，验证页请求图片时自动回传；支持一键清除 |
 | 🟢 登录状态识别 | 基于 muse.ai 登录会话 cookie 判断，匿名访问不会误判为已登录 |
 | 🔍 搜索过滤 | 抽屉顶部搜索框，按**名称 + 标签**实时过滤列表和侧栏头像 |
@@ -66,15 +69,31 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 | 🕵️ UA 伪装 | 去除 WebView 标识，避免 muse.ai 误判为移动端而跳转应用商店 |
 | 🧰 adb 自动化接口 | 提供一组 `am start` 参数，方便脚本批量管理账号 / 配置代理 |
 
+### 📝 v1.6.5 版本说明：与原版相比新增
+
+本分支基于原版 [seekstars306/muse-launcher](https://github.com/seekstars306/muse-launcher) 的多账号隔离、独立代理、全屏浏览等能力，保留原版功能并新增：
+
+| 新增能力 | 说明 |
+|---|---|
+| 2FA 批量导入 | 支持 `邮箱----密码----2FA Secret`，一行一个；可从文本或文件导入，按邮箱去重更新 |
+| 2FA 快捷入口 | 侧栏新增“导入 2FA”；账号配置新增“2FA 协议登录”按钮，可主动强制重走完整协议登录 |
+| 纯协议自动登录 | 密码 + TOTP → bootstrap → `auth/check` → UFAC checkpoint → 人机验证 → 自拍上传 → 审核轮询 → 恢复 OIDC，不依赖 WebView 点击 |
+| YesCaptcha 接入 | 支持 Meta 文字/图片验证码和 reCAPTCHA；配置 clientKey 后自动识别并回填 |
+| 自拍自动验证 | 全局设置选择共用自拍图，协议检测到自拍阶段时自动上传 |
+| 银行卡/年龄验证提示 | 人机与自拍通过后若 Meta 仍要求绑卡，账号左侧头像显示橙色 `!`，账号行显示“需银行卡验证” |
+| 登录稳定性修复 | 协议登录改走同源静态页，避免 Muse 首页脚本并发 `restart` 导致 CSRF 失败；补齐协议阶段日志 |
+
+> 原版已有的多账号隔离、独立代理、全屏、自动审批、账号备份、在线更新等功能保持不变。
+
 ### 🖼️ 界面预览
 
-| 多账号抽屉（搜索过滤中） | 账号配置（头像 / 名称 / 代理 / 标签） | 全屏模式 |
+| 多账号抽屉（含“导入 2FA”） | 账号配置（含“2FA 协议登录”） | 全屏模式 |
 |:---:|:---:|:---:|
 | <img src="docs/screenshots/drawer.png" width="240"> | <img src="docs/screenshots/config.png" width="240"> | <img src="docs/screenshots/fullscreen.png" width="240"> |
 
 ### 📦 安装
 
-1. 前往 [**Releases**](../../releases) 页面下载最新 `MuseLauncher-v1.6.4.apk`；
+1. 前往 [**Releases**](../../releases) 页面下载最新 `MuseLauncher-v1.6.5.apk`；
 2. 直接安装（需允许「安装未知来源应用」）；
 3. 系统要求：
    - Android 10（API 29）及以上；
@@ -105,6 +124,20 @@ socks5://127.0.0.1:1080
 - 点 **测活**：临时应用该代理访问探针地址，返回「连接成功（耗时）· 协议 · 出口 IP（国家）/ 失败原因 / 超时」；
 - **留空**表示跟随系统网络（系统开了 VPN/TUN 时即走 TUN）；
 - 保存前会自动测活，**测活不通过的代理不会被保存**。
+
+### 🔑 YesCaptcha 配置（自动协议登录必需）
+
+自动协议登录以及“导入 2FA”后的自动登录，在遇到 Meta 的文字/图片验证码或 reCAPTCHA 时会调用 YesCaptcha；自拍上传不经过 YesCaptcha，但需要在同一设置里选择自拍图。
+
+1. 注册并获取 clientKey：[YesCaptcha 注册入口](https://yescaptcha.com/i/YD3pqm/)
+2. 打开 App：侧栏 → 全局设置 → 登录 / 验证助手
+3. 填入 `YesCaptcha clientKey`；服务地址默认 `https://api.yescaptcha.com`
+4. 勾选“启用 YesCaptcha 识别”
+5. 选择一张自拍图（验证要求自拍时自动上传）
+6. 点击“保存验证设置”
+7. 在账号配置填写邮箱、密码、2FA Secret，点击“2FA 协议登录”；或在侧栏点击“导入 2FA”批量导入。导入后会自动逐号执行协议登录
+
+> 如果人机验证和自拍都通过后，Meta 仍要求绑信用卡/年龄验证，账号左侧会出现橙色 `!`，状态显示“需银行卡验证”；这一步需要手动绑卡或使用已通过年龄验证的账号。
 
 ### 🤖 adb 自动化接口（仅 Debug 构建生效）
 
@@ -156,10 +189,27 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 | ⚙️ Unified Global Settings | Centralized settings for theme, language, 4-level Auto-Approve Assistant (L0–L3), optional cross-account Task Board, download folder, and in-app GitHub Releases updater |
 | ⬇️ Media Downloads & Floating Return | Streamed downloads (`blob:` / `data:` / `http(s):`) to Gallery or custom folder, long-press image save, and floating "Back to Muse" button on external links |
 | ⚡ Low Resource Footprint | Memory-aware WebView LRU cap, 3-minute idle eviction, JS timer pause when idle (protecting voice calls & downloads), and R8-shrunk APK (~1.9 MB) |
+| 🔐 2FA Bulk Import | Import `email----password----2FA Secret` lines from text or file; deduplicates by email |
+| ⚡ 2FA Protocol Login | Account config button and sidebar “Import 2FA” shortcut; runs password + TOTP, bootstrap, `auth/check`, UFAC checkpoint, human verification, selfie upload, review polling, and OIDC resume entirely through protocol requests |
+| 🔑 YesCaptcha Integration | Solves Meta text/image captcha and reCAPTCHA when a clientKey is configured |
+| 🤳 Selfie Verification | Uploads the selfie selected in Global Settings when the protocol reaches the selfie stage |
+| 💳 Card Verification Warning | If Meta still asks for age/card verification after human + selfie, the account shows an orange `!` and “Bank card verification required” |
+
+### 📝 v1.6.5 Release Notes: Added Compared to Upstream
+
+This fork keeps the upstream [seekstars306/muse-launcher](https://github.com/seekstars306/muse-launcher) features (multi-account isolation, per-account proxy, fullscreen, auto-approve, backup, in-app updates, etc.) and adds:
+
+- 2FA bulk import (`email----password----2FA Secret`) from text or file.
+- Sidebar “Import 2FA” shortcut and account-config “2FA Protocol Login” button.
+- Pure-protocol login with UFAC: password + TOTP → bootstrap → `auth/check` → checkpoint → text/image captcha / reCAPTCHA → selfie upload → review polling → OIDC resume.
+- YesCaptcha text/image captcha and reCAPTCHA support.
+- Configurable shared selfie uploaded automatically during verification.
+- Orange `!` badge and “Bank card verification required” status when Meta requires age/card verification after human + selfie.
+- Login reliability fix: protocol login uses a same-origin static page to avoid CSRF races with Muse home-page scripts.
 
 ### 📦 Installation
 
-1. Download the latest `MuseLauncher-v1.6.0.apk` from [**Releases**](../../releases).
+1. Download the latest `MuseLauncher-v1.6.5.apk` from [**Releases**](../../releases).
 2. Install the APK (enable "Install unknown apps" if prompted).
 3. Requirements:
    - Android 10 (API 29) or higher
@@ -170,6 +220,20 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 1. Tap **+** in the sidebar or drawer to create a new isolated account environment and open `muse.ai`.
 2. Tap ⚙️ on any account row to configure its avatar, name, proxy (`127.0.0.1:7890`, `http://user:pass@host:port`, `socks5://...`), tags, or pin a home screen shortcut.
 3. Open **Global Settings** at the bottom of the drawer to switch **Language** (`System` / `简体中文` / `English`), toggle theme, configure Auto-Approve (L0–L3), enable Task Board, pick a download folder, or check for updates.
+
+### 🔑 YesCaptcha Setup (Required for Automatic Protocol Login)
+
+Automatic protocol login and post-import auto-login call YesCaptcha when Meta presents a text/image captcha or reCAPTCHA. Selfie upload does not use YesCaptcha, but you configure the shared selfie in the same screen.
+
+1. Create an account and obtain a clientKey: [YesCaptcha sign-up](https://yescaptcha.com/i/YD3pqm/)
+2. Open the app: sidebar → **Global Settings** → **Login / Verification Assistant**
+3. Enter the **YesCaptcha clientKey**; the service URL defaults to `https://api.yescaptcha.com`
+4. Enable **YesCaptcha**
+5. Choose a **selfie image** (used automatically when the protocol reaches the selfie stage)
+6. Tap **Save verification settings**
+7. In Account Config fill email, password and 2FA Secret, then tap **2FA Protocol Login**; or use **Import 2FA** from the sidebar and let the app run protocol login automatically.
+
+> If Meta still requires age/card verification after the human check and selfie succeed, the account shows an orange `!` and “Bank card verification required”. That step requires a card or an account that has already passed age verification.
 
 ### 🛠️ Build from Source
 

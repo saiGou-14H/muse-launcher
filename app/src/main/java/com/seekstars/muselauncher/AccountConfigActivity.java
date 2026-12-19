@@ -132,6 +132,7 @@ public class AccountConfigActivity extends AppCompatActivity {
         passwordInput = findViewById(R.id.cfgPassword);
         totpInput = findViewById(R.id.cfgTotp);
         copyTotpBtn = findViewById(R.id.cfgCopyTotp);
+        TextView protocolLoginBtn = findViewById(R.id.cfgProtocolLogin);
         detectBtn = findViewById(R.id.cfgProxyDetect);
         testBtn = findViewById(R.id.cfgProxyTest);
         testStatus = findViewById(R.id.cfgProxyStatus);
@@ -141,6 +142,7 @@ public class AccountConfigActivity extends AppCompatActivity {
         testBtn.setOnClickListener(v -> testProxy());
         detectBtn.setOnClickListener(v -> detectProxy());
         if (copyTotpBtn != null) copyTotpBtn.setOnClickListener(v -> copyCurrentTotp());
+        if (protocolLoginBtn != null) protocolLoginBtn.setOnClickListener(v -> startProtocolLogin());
 
         // 头像图片：系统文件选择器（位图 + SVG），解码裁方后仅存草稿，保存时才写盘
         pickImage = registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -531,6 +533,25 @@ public class AccountConfigActivity extends AppCompatActivity {
         ShortcutsHelper.refresh(this, account, AvatarStore.shortcutIcon(this, account));
         updateTile();
         return true;
+    }
+
+    /** 保存当前输入并用纯协议重新执行 2FA 登录（含 UFAC 人机/自拍）。 */
+    private void startProtocolLogin() {
+        if (isPoolMode || account == null || importing) return;
+        String email = emailInput.getText().toString().trim();
+        String password = passwordInput.getText().toString();
+        String totp = TotpHelper.normalizeSecret(totpInput.getText().toString());
+        if (email.isEmpty() || password.isEmpty() || totp.isEmpty()
+                || !TotpHelper.isValidSecret(totp)) {
+            Toast.makeText(this, R.string.toast_protocol_login_need_creds, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (hasUnsavedChanges() && !persist()) return;
+        ProtocolLoginRequest.request(account.id);
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(intent);
+        finish();
     }
 
     /** 复制当前 30 秒窗口的 TOTP 验证码，不把 secret 写入剪贴板。 */

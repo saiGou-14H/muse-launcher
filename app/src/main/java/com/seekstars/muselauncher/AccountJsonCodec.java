@@ -29,6 +29,7 @@ final class AccountJsonCodec {
                 o.put("totp_secret", a.totpSecret == null ? "" : a.totpSecret);
                 o.put("initialized", a.initialized);
                 o.put("login_error", a.loginError == null ? "" : a.loginError);
+                o.put("needs_card_verification", a.needsCardVerification);
                 JSONArray tagArr = new JSONArray();
                 for (String t : a.tags) tagArr.put(t);
                 o.put("tags", tagArr);
@@ -70,6 +71,7 @@ final class AccountJsonCodec {
                 a.totpSecret = o.optString("totp_secret", "");
                 a.initialized = o.optBoolean("initialized", false);
                 a.loginError = o.optString("login_error", "");
+                a.needsCardVerification = o.optBoolean("needs_card_verification", false);
                 JSONArray tagArr = o.optJSONArray("tags");
                 if (tagArr != null) {
                     for (int j = 0; j < tagArr.length(); j++) {

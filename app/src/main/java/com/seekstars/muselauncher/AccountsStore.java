@@ -196,6 +196,7 @@ public class AccountsStore {
             c.totpSecret = toPersistedSecret(a.totpSecret);
             c.initialized = a.initialized;
             c.loginError = a.loginError == null ? "" : a.loginError;
+            c.needsCardVerification = a.needsCardVerification;
             c.tags = a.tags != null ? new ArrayList<>(a.tags) : new ArrayList<>();
             copies.add(c);
         }
@@ -369,6 +370,7 @@ public class AccountsStore {
                 if (src.totpSecret != null && !src.totpSecret.isEmpty()) existing.totpSecret = src.totpSecret;
                 existing.initialized = src.initialized;
                 existing.loginError = src.loginError == null ? "" : src.loginError;
+                existing.needsCardVerification = src.needsCardVerification;
                 existing.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
                 count++;
                 continue;
@@ -389,6 +391,7 @@ public class AccountsStore {
             a.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
             a.initialized = src.initialized;
             a.loginError = src.loginError == null ? "" : src.loginError;
+            a.needsCardVerification = src.needsCardVerification;
             a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
             accounts.add(a);
             count++;
@@ -435,6 +438,7 @@ public class AccountsStore {
                 existing.totpSecret = src.totpSecret == null ? "" : src.totpSecret;
                 existing.initialized = false;
                 existing.loginError = "";
+                existing.needsCardVerification = false;
                 updated++;
                 continue;
             }

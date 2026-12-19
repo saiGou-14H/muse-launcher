@@ -29,6 +29,8 @@ public class Account {
     public boolean initialized;
     /** 最近一次自动登录失败原因；成功时清空。 */
     public String loginError = "";
+    /** 人机/自拍已通过，但 Meta 要求银行卡/年龄验证。 */
+    public boolean needsCardVerification;
 
     /** 登录态：运行时从 CookieManager 探测，不持久化 */
     public boolean logged;

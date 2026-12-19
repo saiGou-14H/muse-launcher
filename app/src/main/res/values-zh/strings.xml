@@ -543,4 +543,9 @@
     <string name="plugin_btn_return">返回插件</string>
     <string name="plugin_btn_close">关闭插件</string>
     <string name="plugin_diag_title">Muse 燃料桥接诊断</string>
+    <string name="config_protocol_login">2FA 协议登录</string>
+    <string name="btn_import_2fa">导入 2FA</string>
+    <string name="toast_protocol_login_need_creds">请先填写邮箱、密码和 2FA Secret</string>
+    <string name="status_needs_card">需银行卡验证</string>
+    <string name="cd_account_needs_card">需要银行卡验证</string>
 </resources>
