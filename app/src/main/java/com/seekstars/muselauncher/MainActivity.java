@@ -144,6 +144,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MainActivity extends AppCompatActivity {
 
     private static final String START_URL = "https://muse.ai/";
+    private static final String PROTOCOL_HOME_FALLBACK_URL = "https://muse.ai/robots.txt";
     private static final int REQ_FILE = 10001;
     private static final int REQ_CONFIG = 10002;
     private static final int REQ_WEB_PERMISSION = 10003;
@@ -407,6 +408,7 @@ public class MainActivity extends AppCompatActivity {
     private String protocolWaterfall = "";
     private String protocolPasswordEnvelope = "";
     private String protocolFrl = "";
+    private boolean protocolHomeFallbackTried = false;
     /** 主框架加载出错标记（错误遮罩依据），重试成功后清除 */
     private final SparseArray<Boolean> webErrored = new SparseArray<>();
     /** 加载耗时统计起点 */
@@ -1934,7 +1936,11 @@ public class MainActivity extends AppCompatActivity {
                         view.evaluateJavascript(MuseFuelHelper.buildFuelBridgeScript(), null);
                     }
                 }
-                if (MuseUrlHelper.isAuthPage(url) && store != null
+                boolean protocolForThis = batchLoginRunning && batchLoginCurrent != null
+                        && batchLoginCurrent.id == a.id;
+                boolean protocolBusy = protocolForThis && protocolStage != PROTO_NONE;
+                // 协议登录进行中不要叠加网页自动填充/验证码脚本，避免抢走页面状态。
+                if (MuseUrlHelper.isAuthPage(url) && !protocolBusy && store != null
                         && (store.isAutoLoginEnabled() || isBatchLoginFor(a.id))) {
                     Account acct = store.findById(a.id);
                     if (acct != null) {
@@ -1942,12 +1948,19 @@ public class MainActivity extends AppCompatActivity {
                         if (!script.isEmpty()) view.evaluateJavascript(script, null);
                     }
                 }
-                if (MuseUrlHelper.isAuthPage(url)) scheduleCaptchaAssist(view, a.id, url);
-                if (batchLoginRunning && batchLoginCurrent != null && batchLoginCurrent.id == a.id) {
-                    if (protocolStage == PROTO_LOADING && MuseUrlHelper.isMusePage(url)
-                            && !MuseUrlHelper.isAuthPage(url)) {
+                if (MuseUrlHelper.isAuthPage(url) && !protocolBusy) {
+                    scheduleCaptchaAssist(view, a.id, url);
+                }
+                if (protocolForThis && protocolStage == PROTO_LOADING) {
+                    if (MuseUrlHelper.isMusePage(url)) {
+                        // 未登录时首页也可能直接落到 /login，仍在 muse.ai 同源下即可发起协议请求。
                         protocolStage = PROTO_RESTART;
                         runProtocolRestart();
+                    } else if (url != null && !url.isEmpty() && !"about:blank".equals(url)
+                            && !protocolHomeFallbackTried) {
+                        // 若被重定向到 auth.meta.com，改加载同源静态页，取得 muse.ai 上下文后继续协议。
+                        protocolHomeFallbackTried = true;
+                        view.loadUrl(PROTOCOL_HOME_FALLBACK_URL);
                     }
                 }
                 view.evaluateJavascript(MediaDownloadHelper.buildRevokeObjectUrlGuardScript(), null);
@@ -3342,6 +3355,7 @@ public class MainActivity extends AppCompatActivity {
         protocolWaterfall = "";
         protocolPasswordEnvelope = "";
         protocolFrl = "";
+        protocolHomeFallbackTried = false;
         if (batchLoginDialog != null) {
             String label = account.email == null || account.email.isEmpty()
                     ? account.name : account.email;
@@ -3382,6 +3396,7 @@ public class MainActivity extends AppCompatActivity {
         protocolWaterfall = UUID.randomUUID().toString();
         protocolPasswordEnvelope = "";
         protocolFrl = "";
+        protocolHomeFallbackTried = false;
         startWebViewBatchLogin(account);
         batchLoginDeadline = System.currentTimeMillis() + 180000L;
     }
@@ -3424,19 +3439,21 @@ public class MainActivity extends AppCompatActivity {
                 + "var ms=data.two_factor_methods||(data.two_factor_data&&data.two_factor_data.two_factor_methods)||[];"
                 + "var m=null;for(var i=0;i<ms.length;i++){if(ms[i]&&ms[i].method_type==='TOTP'&&ms[i].method_id){m=ms[i];break;}}"
                 + "if(!m)throw new Error('no TOTP method');"
+                + "var digits=parseInt(m.code_length||6,10);if(!(digits>=4&&digits<=9))digits=6;"
                 + "await sleep(1500);"
-                + "var totp=MuseProtocolNative.currentTotp();"
+                + "var totp=MuseProtocolNative.currentTotpForDigits(digits);"
                 + "if(!totp)throw new Error('TOTP unavailable');"
                 + "try{data=await post('/api/auth/native/two-factor',{method_id:m.method_id,code:totp,remember_device:true});}"
-                + "catch(e){if(String(e&&e.message||e).indexOf('invalidCode')<0)throw e;await sleep(2000);"
-                + "var totp2=MuseProtocolNative.currentTotp();if(!totp2)throw new Error('TOTP unavailable');"
+                + "catch(e){if(String(e&&e.message||e).indexOf('invalidCode')<0)throw e;"
+                + "await sleep(Math.max(500,30500-(Date.now()%30000)));"
+                + "var totp2=MuseProtocolNative.currentTotpForDigits(digits);if(!totp2)throw new Error('TOTP unavailable');"
                 + "data=await post('/api/auth/native/two-factor',{method_id:m.method_id,code:totp2,remember_device:true});}}"
                 + "if(data.registration_state==='account_selection_required'){"
                 + "var accts=data.accounts||[];var pick='';"
                 + "for(var i=0;i<accts.length;i++){var ps=accts[i].profiles||[];for(var k=0;k<ps.length;k++){if(String(ps[k].display_name||'').toLowerCase()===email.toLowerCase()){pick=accts[i].account_id;break;}}if(pick)break;}"
-                + "if(!pick&&accts.length===1)pick=accts[0].account_id;if(!pick)throw new Error('account selection failed');"
+                + "if(!pick&&accts.length>0)pick=accts[0].account_id;if(!pick)throw new Error('account selection failed');"
                 + "data=await post('/api/auth/native/select-account',{account_id:String(pick),remember_device:true,security_key_related_origins:true});}"
-                + "var frl=(data.auth_meta_session||{}).frl_access_token||'';if(!frl)throw new Error('no frl_access_token');"
+                + "var frl=(data.auth_meta_session||{}).frl_access_token||'';"
                 + "MuseProtocolNative.onResult(JSON.stringify({ok:true,stage:'auth',frl:frl}));"
                 + "}catch(e){MuseProtocolNative.onResult(JSON.stringify({ok:false,stage:'auth',error:String(e&&e.message||e)}));}})();})();";
         wv.evaluateJavascript(js, null);
@@ -3489,6 +3506,12 @@ public class MainActivity extends AppCompatActivity {
             if (protocolStage != PROTO_AUTH) return;
             protocolFrl = obj.optString("frl", "");
             if (protocolFrl.isEmpty()) {
+                // 有些登录分支已完成认证并直接下发 hatch_sess，不再返回 frl_token。
+                if (isAccountLogged(batchLoginCurrent)) {
+                    markAccountLogged(batchLoginCurrent);
+                    completeBatchLogin(true);
+                    return;
+                }
                 fallbackProtocolLogin("未取得 frl_access_token");
                 return;
             }
@@ -3772,6 +3795,11 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public String currentTotp() {
+            return currentTotpForDigits(6);
+        }
+
+        @JavascriptInterface
+        public String currentTotpForDigits(int digits) {
             if (!batchLoginRunning || batchLoginCurrent == null
                     || batchLoginCurrent.id != accountId
                     || protocolStage != PROTO_AUTH) {
@@ -3780,7 +3808,7 @@ public class MainActivity extends AppCompatActivity {
             if (store == null) return "";
             Account account = store.findById(accountId);
             if (account == null) return "";
-            return TotpHelper.currentCode(account.totpSecret);
+            return TotpHelper.currentCode(account.totpSecret, digits);
         }
     }
 

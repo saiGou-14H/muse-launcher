@@ -62,6 +62,10 @@ public class TwoFactorImportTest {
     public void totp_matchesRfc6238Vector() {
         assertEquals("287082", TotpHelper.generate(OTHER_SECRET, 59L));
         assertEquals("081804", TotpHelper.generate(OTHER_SECRET, 1111111109L));
+        assertEquals("94287082", TotpHelper.generate(OTHER_SECRET, 59L, 8));
+        assertEquals("07081804", TotpHelper.generate(OTHER_SECRET, 1111111109L, 8));
+        assertEquals("82", TotpHelper.generate(OTHER_SECRET, 59L, 2));
+        assertEquals("094287082", TotpHelper.generate(OTHER_SECRET, 59L, 12));
         assertTrue(TotpHelper.isValidSecret(OTHER_SECRET));
         assertFalse(TotpHelper.isValidSecret("NOT-BASE32"));
     }

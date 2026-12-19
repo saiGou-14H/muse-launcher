@@ -11,7 +11,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** TOTP（RFC 6238，HMAC-SHA1 / 30 秒 / 6 位）工具，纯 Java，可单元测试。 */
 public final class TotpHelper {
 
-    private static final int DIGITS = 6;
+    private static final int DEFAULT_DIGITS = 6;
     private static final int PERIOD_SECONDS = 30;
     private static final String BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -56,13 +56,24 @@ public final class TotpHelper {
         return base32Decode(s).length > 0;
     }
 
-    /** 当前 6 位 TOTP 验证码；secret 非法或计算失败返回空串。 */
+    /** 当前默认 6 位 TOTP 验证码；secret 非法或计算失败返回空串。 */
     public static String currentCode(String secret) {
-        return generate(secret, System.currentTimeMillis() / 1000L);
+        return currentCode(secret, DEFAULT_DIGITS);
     }
 
-    /** 指定 Unix 秒时间生成 6 位 TOTP 验证码；secret 非法或计算失败返回空串。 */
+    /** 当前指定位数 TOTP 验证码；兼容服务端 1–9 位 code_length。 */
+    public static String currentCode(String secret, int digits) {
+        return generate(secret, System.currentTimeMillis() / 1000L, digits);
+    }
+
+    /** 指定 Unix 秒时间生成默认 6 位 TOTP 验证码；secret 非法或计算失败返回空串。 */
     public static String generate(String secret, long epochSeconds) {
+        return generate(secret, epochSeconds, DEFAULT_DIGITS);
+    }
+
+    /** 指定 Unix 秒时间与位数生成 TOTP 验证码；secret 非法或计算失败返回空串。 */
+    public static String generate(String secret, long epochSeconds, int digits) {
+        int width = Math.max(1, Math.min(9, digits));
         String normalized = normalizeSecret(secret);
         if (!isValidSecret(normalized)) return "";
         try {
@@ -81,8 +92,10 @@ public final class TotpHelper {
                     | ((hash[offset + 1] & 0xff) << 16)
                     | ((hash[offset + 2] & 0xff) << 8)
                     | (hash[offset + 3] & 0xff);
-            int code = binary % 1_000_000;
-            return String.format(Locale.ROOT, "%0" + DIGITS + "d", code);
+            int modulo = 1;
+            for (int i = 0; i < width; i++) modulo *= 10;
+            int code = binary % modulo;
+            return String.format(Locale.ROOT, "%0" + width + "d", code);
         } catch (Exception e) {
             return "";
         }
