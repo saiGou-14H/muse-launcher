@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases"><img src="https://img.shields.io/badge/Release-v1.6.0-blue" alt="Release v1.6.0"></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/Release-v1.6.2-blue" alt="Release v1.6.0"></a>
   <img src="https://img.shields.io/badge/Android-10%2B-green" alt="Android 10+">
   <img src="https://img.shields.io/badge/System%20WebView-115%2B-orange" alt="System WebView 115+">
   <img src="https://img.shields.io/badge/Language-%E4%B8%AD%E6%96%87%20%7C%20English-purple" alt="Bilingual">
@@ -73,7 +73,7 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 
 ### 📦 安装
 
-1. 前往 [**Releases**](../../releases) 页面下载最新 `MuseLauncher-v1.6.0.apk`；
+1. 前往 [**Releases**](../../releases) 页面下载最新 `MuseLauncher-v1.6.2.apk`；
 2. 直接安装（需允许「安装未知来源应用」）；
 3. 系统要求：
    - Android 10（API 29）及以上；
